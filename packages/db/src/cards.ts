@@ -46,7 +46,12 @@ const toCard = (r: Row): Card => ({
   workNumber: r.work_number,
 });
 
-export type UpsertResult = "inserted" | "updated" | "unchanged";
+// "status": stored, but only the status (and the times that move with it) changed, as when factory moves a card.
+export type UpsertResult = "inserted" | "updated" | "status" | "unchanged";
+
+// Fields that change with a status move alone.
+const STATUS_FIELDS = ["status", "date_updated", "date_closed", "date_done", "orderindex"];
+const content = (task: Record<string, unknown>) => JSON.stringify(task, (k, v) => (STATUS_FIELDS.includes(k) ? undefined : v));
 
 export function cardsRepo(sqlite: Database) {
   // Triage counts only while the card is as it was when triaged; a card's work is its live (not cancelled) one.
@@ -60,8 +65,8 @@ export function cardsRepo(sqlite: Database) {
     upsert(projectId: string, task: CardInput, now = Date.now()): UpsertResult {
       const dateUpdated = Number(task.date_updated ?? 0);
       const stored = sqlite
-        .query<{ date_updated: number; gone_at: number | null }, [string, string]>(
-          "SELECT date_updated, gone_at FROM cards WHERE project_id = ? AND id = ?",
+        .query<{ date_updated: number; gone_at: number | null; raw_json: string }, [string, string]>(
+          "SELECT date_updated, gone_at, raw_json FROM cards WHERE project_id = ? AND id = ?",
         )
         .get(projectId, task.id);
       if (stored && stored.date_updated >= dateUpdated && stored.gone_at === null) return "unchanged";
@@ -86,7 +91,8 @@ export function cardsRepo(sqlite: Database) {
           raw_json: JSON.stringify(task),
           now,
         });
-      return stored ? "updated" : "inserted";
+      if (!stored) return "inserted";
+      return content(JSON.parse(stored.raw_json)) === content(task as unknown as Record<string, unknown>) ? "status" : "updated";
     },
 
     get(projectId: string, id: string): Card | null {

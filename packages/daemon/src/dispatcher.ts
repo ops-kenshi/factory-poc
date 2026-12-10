@@ -125,6 +125,8 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
 
     case "card.upserted": {
       if (!e.projectId || !e.cardId || !snap.inLiveWork(e.projectId, e.cardId)) return [];
+      // A status move (factory's own, or someone dragging the card) doesn't change what the work is about.
+      if ((e.payload as { change?: string }).change === "status") return [];
       return [{ kind: "markCardChanged", projectId: e.projectId, cardId: e.cardId }];
     }
 

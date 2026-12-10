@@ -200,6 +200,7 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
       row("Repo", repo!.root),
       row("Base branch", s.git.baseBranch || "—"),
       row("ClickUp folder", s.clickup.folderName),
+      row("  triage", s.triage.statuses.join(", ") || "none"),
       ...STEPS.map((st) => row(`  ${st}`, s.statuses[st] ?? "—")),
       row("Worktrees", s.worktree.enabled ? `on · setup: ${s.worktree.setup || "none"}` : "off"),
       row("Test command", s.agent.testCommand),

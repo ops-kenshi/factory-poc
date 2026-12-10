@@ -30,7 +30,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
     const c = current;
     const rows: { label: string; hint: string; value: Row }[] = [
       { label: "ClickUp folder", hint: c.clickup.folderName || c.clickup.folderId || "—", value: "clickup" },
-      { label: "Statuses", hint: STEPS.map((s) => c.statuses[s] ?? "—").join(" → "), value: "statuses" },
+      { label: "Statuses", hint: [c.triage.statuses.join(", ") || "—", ...STEPS.map((s) => c.statuses[s] ?? "—")].join(" → "), value: "statuses" },
       { label: "Worktree", hint: c.worktree.enabled ? `on · setup: ${c.worktree.setup || "none"}` : "off", value: "worktree" },
       { label: "Models", hint: `planning ${c.models.planning.model} · development ${c.models.development.model}`, value: "models" },
       { label: "Commands", hint: `test: ${c.agent.testCommand || "—"} · sync every ${c.sync.intervalMinutes} min`, value: "basics" },
@@ -48,15 +48,16 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
         const s = await loadStatuses(m, client, folder.folder.id, []);
         if (!s) break;
         for (const step of STEPS) draft.statuses[step] = s.statuses.some((x) => x.status === draft.statuses[step]) ? draft.statuses[step] : (s.guess[step] ?? null);
+        draft.triage.statuses = draft.triage.statuses.filter((t) => s.statuses.some((x) => x.status === t));
         const f = statusFields(m, draft, s);
-        if (await form(m, `Statuses · ${folder.folder.name}`, f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["clickup", "statuses"]);
+        if (await form(m, `Statuses · ${folder.folder.name}`, f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["clickup", "statuses", "triage"]);
         break;
       }
       case "statuses": {
         const s = await loadStatuses(m, client, draft.clickup.folderId, draft.clickup.listIds);
         if (!s) break;
         const f = statusFields(m, draft, s);
-        if (await form(m, "Statuses", f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["statuses"]);
+        if (await form(m, "Statuses", f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["statuses", "triage"]);
         break;
       }
       case "worktree":

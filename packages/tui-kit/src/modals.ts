@@ -560,6 +560,56 @@ export class Modals {
     return (await this.pick(title, items, { note: body, tone: "ask" })) === true;
   }
 
+  /** Several choices: space toggles the row under the cursor (`✓` when chosen), enter keeps the choice, esc leaves
+   * it as it was (null). `chosen`: what starts chosen. */
+  pickMany<T>(title: string, items: { label: string; hint?: string; value: T }[], o: { chosen?: T[]; note?: Seg[][] } = {}): Promise<T[] | null> {
+    return new Promise((resolve) => {
+      const on = new Set(items.flatMap((it, i) => (o.chosen?.includes(it.value) ? [i] : [])));
+      let cursor = 0;
+      let offset = 0;
+      const labelW = Math.min(36, Math.max(...items.map((i) => Bun.stringWidth(i.label)), 4));
+      const draw = () => {
+        if (cursor < offset) offset = cursor;
+        if (cursor >= offset + ROWS) offset = cursor - ROWS + 1;
+        const body: Seg[][] = [...(o.note ?? [])];
+        if (o.note?.length) body.push([]);
+        if (!items.length) body.push([dimSeg("  nothing to choose from")]);
+        items.slice(offset, offset + ROWS).forEach((item, n) => {
+          const i = offset + n;
+          const label = cut(plain(item.label), labelW).padEnd(labelW);
+          const row: Seg[] = [
+            i === cursor ? { text: "▶ ", fg: theme.focus, bold: true } : { text: "  " },
+            on.has(i) ? { text: "✓ ", fg: theme.focus, bold: true } : dimSeg("· "),
+            i === cursor ? { text: label, fg: theme.focus, bold: true } : { text: label },
+          ];
+          if (item.hint) row.push(dimSeg(`  ${cut(plain(item.hint), this.width - labelW - 14)}`));
+          body.push(row);
+        });
+        if (items.length > ROWS) body.push([dimSeg(`  ${offset + 1}–${Math.min(offset + ROWS, items.length)} of ${items.length}`)]);
+        body.push([dimSeg(`  ${on.size} chosen`)]);
+        this.paint(title, body, keys(["j/k", "move"], ["space", "choose"], ["enter", "done"], ["esc", "back"]));
+      };
+      const done = (v: T[] | null) => {
+        this.close();
+        resolve(v);
+      };
+      this.show({
+        draw,
+        key: (k) => {
+          if (isEnter(k)) return done(items.filter((_, i) => on.has(i)).map((i) => i.value));
+          if (k.name === "escape") return done(null);
+          if (k.name === "down" || k.name === "j" || (k.ctrl && k.name === "n")) cursor = Math.min(items.length - 1, cursor + 1);
+          else if (k.name === "up" || k.name === "k" || (k.ctrl && k.name === "p")) cursor = Math.max(0, cursor - 1);
+          else if (k.name === "space" || k.sequence === " " || k.sequence === "x") {
+            if (on.has(cursor)) on.delete(cursor);
+            else if (items[cursor]) on.add(cursor);
+          } else return;
+          draw();
+        },
+      }, "ok");
+    });
+  }
+
   /** Something to read; enter or esc closes it. */
   message(title: string, body: Seg[][], tone: Tone = "ok"): Promise<void> {
     return new Promise((resolve) => {

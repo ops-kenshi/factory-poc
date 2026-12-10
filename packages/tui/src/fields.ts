@@ -139,10 +139,31 @@ export async function loadStatuses(m: Modals, client: DaemonClient, folderId: st
 // "(none)" in a status list (esc resolves null, so it can't be null too).
 const NONE = "\u0000none";
 
-// The four steps, each mapped to one of the folder's statuses. The guess is marked ❯; you confirm or change each.
+// Triage first (the statuses factory takes cards in from, several allowed), then the four steps, each mapped to one of
+// the folder's statuses. The guess is marked ❯; you confirm or change each.
 export function statusFields(m: Modals, draft: Settings, s: SetupStatuses): { fields: Field[]; check: () => string | null; note: () => Seg[][] } {
   const total = s.lists.length;
-  const fields = STEPS.map(
+  const triage: Field = {
+    label: "triage",
+    value: () => (draft.triage.statuses.length ? draft.triage.statuses.join(", ") : "none"),
+    edit: async () => {
+      const steps = new Set(STEPS.map((st) => draft.statuses[st]).filter(Boolean));
+      const items = s.statuses
+        .filter((st) => !steps.has(st.status))
+        .map((st) => ({
+          label: st.status,
+          hint: st.lists.length < total ? `in ${st.lists.length} of ${total} lists` : st.type === "closed" ? "closed" : undefined,
+          value: st.status,
+        }));
+      const note: Seg[][] = [
+        [{ text: "Cards in these statuses are grouped into works, and moved to “ready for ai” once they're in one." }],
+        [dimSeg("Cards someone moves to “ready for ai” by hand are grouped too. The four steps' own statuses aren't listed.")],
+      ];
+      const picked = await m.pickMany("Triage statuses", items, { chosen: draft.triage.statuses, note });
+      if (picked) draft.triage.statuses = picked;
+    },
+  };
+  const stepFields = STEPS.map(
     (step): Field => ({
       label: step,
       value: () => draft.statuses[step] ?? "",
@@ -160,13 +181,16 @@ export function statusFields(m: Modals, draft: Settings, s: SetupStatuses): { fi
       },
     }),
   );
+  const fields = [triage, ...stepFields];
   const check = () => {
     const required: Step[] = ["ready for ai", "ai working", "ready for human"];
     const missing = required.filter((st) => !draft.statuses[st]);
     if (missing.length) return `Pick a status for ${missing.join(", ")}.`;
     const used = STEPS.map((st) => draft.statuses[st]).filter((v): v is string => !!v);
     const dup = used.find((v, i) => used.indexOf(v) !== i);
-    return dup ? `“${dup}” is used for two steps. Each step needs its own status.` : null;
+    if (dup) return `“${dup}” is used for two steps. Each step needs its own status.`;
+    const both = draft.triage.statuses.find((t) => used.includes(t));
+    return both ? `“${both}” is a triage status and a step. Take it out of one.` : null;
   };
   const note = (): Seg[][] => {
     const lines: Seg[][] = [[dimSeg("A first guess is filled in (❯ in each list). Check every row.")]];

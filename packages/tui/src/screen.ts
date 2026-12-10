@@ -594,7 +594,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         ? [["h", "back"], ...(detailOf === "card" && detailP.tab === 1 ? [["j/k", "scroll"] as [string, string]] : []), ["[/]", "tab"], ["o", "open"]]
         : focus === "project"
           ? [["enter", "switch project"]]
-          : [["j/k", "move"], ["[/]", "tab"], ["enter", "details"], ["o", "open"]];
+          : [["j/k", "move"], ["[/]", "tab"], ...(detailP.tabs.length > 1 ? [["</>", "detail tab"] as [string, string]] : []), ["enter", "details"], ["o", "open"]];
     if (detailOf === "job") {
       const j = selectedJob();
       if (j?.runs.some((r) => r.tmuxSession)) k.push(["a", "attach"]);
@@ -895,10 +895,26 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     }
   };
 
+  // The detail panel's next or previous tab, for what it shows.
+  const detailTab = (dir: 1 | -1) => {
+    if (detailP.tabs.length < 2) return;
+    detailP.setTab(detailP.tab + dir);
+    if (detailOf === "card") {
+      commentScroll = 0;
+      const card = cards.selected ? cardById(cards.selected.id) : undefined;
+      if (card && detailP.tab === 1) ensureComments(card, true);
+    }
+    renderDetail();
+    renderBar();
+    if (detailOf === "work") void loadWork();
+    if (detailOf === "job") void loadJobLog();
+  };
+
   // ---------- keys ----------
   renderer.keyInput.on("keypress", (key: KeyEvent) => {
     if (modals.key(key)) return key.preventDefault();
-    const k = key.shift && key.name.length === 1 ? key.name.toUpperCase() : key.name;
+    // `<` and `>` by what they type (their key name depends on the terminal).
+    const k = key.sequence === "<" || key.sequence === ">" ? key.sequence : key.shift && key.name.length === 1 ? key.name.toUpperCase() : key.name;
     let handled = true;
     switch (k) {
       case "q":
@@ -965,21 +981,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
           worksP.setTab(worksP.tab + (k === "]" ? 1 : -1));
           renderWorks();
           renderDetail();
-        } else if (focus === "detail" && detailOf === "work") {
-          detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
-          renderDetail();
-          void loadWork();
-        } else if (focus === "detail" && detailOf === "card" && cards.selected) {
-          detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
-          commentScroll = 0;
-          const card = cardById(cards.selected.id);
-          if (card && detailP.tab === 1) ensureComments(card, true);
-          renderDetail();
-        } else if (focus === "detail" && detailOf === "job") {
-          detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
-          renderDetail();
-          void loadJobLog();
-        }
+        } else if (focus === "detail") detailTab(k === "]" ? 1 : -1);
+        break;
+      // The detail's tabs from wherever you are (the left panels use [/] for their own).
+      case "<":
+      case ">":
+        detailTab(k === ">" ? 1 : -1);
         break;
       case "g":
         if (detailOf === "work") void workAction("go");

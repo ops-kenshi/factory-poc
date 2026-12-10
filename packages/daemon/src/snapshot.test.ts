@@ -163,3 +163,19 @@ test("a restore takes off a tag factory put on; one someone already took off nee
   expect(writes).toEqual(["tag - a needs more info"]);
   expect([...(tags.get("a") ?? [])]).toEqual([]);
 });
+
+test("a restore can keep to some kinds of footprint: comments only leaves the tags", async () => {
+  const snap = await read<SnapshotTag>(post(`/projects/${project.id}/snapshots`, { name: "clean" }));
+  const cu = tracked(connect("pk_test", fakeFetch as never).api, daemon.db, { projectId: project.id });
+  await cu.addTag("a", "needs more info");
+  await cu.addComment("a", "[factory] one");
+  await cu.addComment("a", "[factory] two");
+  const plan = await read<RestorePreview>(post(`/snapshots/${snap.id}/restore/plan`, { kinds: ["comment.create"] }));
+  expect(plan.footprints).toBe(2);
+  expect(plan.checks.map((c) => c.kind)).toEqual(["delete", "delete"]);
+  writes = [];
+  expect(await read<RestoreResult>(post(`/snapshots/${snap.id}/restore`, { overwrite: [], kinds: ["comment.create"] }))).toMatchObject({ applied: [expect.any(String), expect.any(String)] });
+  expect(writes.filter((w) => w.startsWith("delete"))).toHaveLength(2);
+  expect([...(tags.get("a") ?? [])]).toEqual(["needs more info"]);
+  expect([...comments.values()].map((c) => c.text)).toEqual(["someone's note"]);
+});

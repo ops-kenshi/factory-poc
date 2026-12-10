@@ -69,6 +69,14 @@ export function eventsRepo(sqlite: Database) {
       return rows.map(toEvent);
     },
 
+    // How a run ended: its run.succeeded or run.failed event, if it has one.
+    runEnd(runId: string): FactoryEvent | null {
+      const r = sqlite
+        .query<Row, [string]>("SELECT * FROM events WHERE run_id = ? AND kind IN ('run.succeeded', 'run.failed') ORDER BY seq DESC LIMIT 1")
+        .get(runId);
+      return r ? toEvent(r) : null;
+    },
+
     lastSeq(): number {
       return sqlite.query<{ seq: number | null }, []>("SELECT MAX(seq) AS seq FROM events").get()!.seq ?? 0;
     },

@@ -2,7 +2,7 @@
 //
 //   GET   /projects/:id/works
 //   POST  /projects/:id/regroup     work creation again, including cards already ignored or waiting on a human
-//   GET   /projects/:id/jobs        recent jobs, each with its runs
+//   GET   /projects/:id/jobs        recent jobs, each with its runs (and what each run's end reported, as `summary`)
 //   POST  /jobs/:id/retry           a failed job, with a fresh budget
 //   GET   /works/:id                the work, its jobs with their runs, and its artifacts (without content)
 //   POST  /works/:id/go             start a pending work: cards to "ai working", worktree, Planning → Delivery
@@ -11,7 +11,7 @@
 //   GET   /works/:id/artifacts/:kind  the newest artifact of a kind, with its content
 //   GET   /runs/:id/log?lines=n     a run's output as the pane shows it
 import { formatLine } from "@factory/agent";
-import type { ArtifactKind } from "@factory/core";
+import type { ArtifactKind, Run } from "@factory/core";
 import type { Db } from "@factory/db";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -100,7 +100,11 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
 
   route("GET", "/projects/:id/jobs", ({ params, url }) => {
     const limit = Math.min(100, Number(url.searchParams.get("limit") ?? 20) || 20);
-    return json(db.jobs.recent(project(params.id!).id, limit).map((j) => ({ ...j, runs: db.jobs.runs(j.id) })));
+    const withEnd = (r: Run) => {
+      const { costUsd: _c, attempt: _a, type: _t, ...summary } = (db.events.runEnd(r.id)?.payload ?? {}) as Record<string, unknown>;
+      return { ...r, summary };
+    };
+    return json(db.jobs.recent(project(params.id!).id, limit).map((j) => ({ ...j, runs: db.jobs.runs(j.id).map(withEnd) })));
   });
 
   route("POST", "/jobs/:id/retry", ({ params }) => {

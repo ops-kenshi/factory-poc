@@ -1,2 +1,4 @@
-// Git and GitHub: inspect/clone, worktrees, commit, push, gh pr.
-export {};
+// Git for factory: inspecting and cloning repos, guessing the test command, worktrees.
+export * from "./git.ts";
+export * from "./repo.ts";
+export * from "./worktree.ts";

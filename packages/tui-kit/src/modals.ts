@@ -236,6 +236,8 @@ export class Modals {
     return new Promise((done_) => {
       let path: TreeItem[] = o.start ?? [];
       let filter: string | null = null;
+      // Whether keys go to the filter (after /), or move in the list (a filter can stay while you do).
+      let typing = false;
       let offset = 0;
       // Where the cursor was at each level, for coming back to it.
       const memory = new Map<string, string>();
@@ -286,6 +288,7 @@ export class Modals {
         if (here) memory.set(keyOf(path), here.id);
         path = to;
         filter = null;
+        typing = false;
         offset = 0;
         cursorId = focus ?? memory.get(keyOf(to)) ?? null;
         const now = items();
@@ -358,15 +361,18 @@ export class Modals {
 
         const body: Seg[][] = [];
         const total = lvl === "loading" ? 0 : lvl.items.length;
-        if (filter !== null) body.push([{ text: `/${plain(filter)}`, bold: true }, dimSeg(`  ${here.length - (source.self?.(path) ? 1 : 0)} of ${total}`)]);
+        if (filter !== null) {
+          const shown = here.length - (source.self?.(path) ? 1 : 0);
+          body.push([{ text: `/${plain(filter)}`, bold: typing, fg: typing ? undefined : theme.dim }, ...(typing ? [{ text: "▏", fg: theme.focus }] : []), dimSeg(`  ${shown} of ${total}`)]);
+        }
         for (let r = 0; r < rows; r++) body.push([...fit(parentCol[r] ?? [], pw), sep, ...fit(curCol[r] ?? [], cw), sep, ...fit(prevCol[r] ?? [], vw)]);
         const extra = (o.keys ?? []).map((k): [string, string] => [k.key, typeof k.label === "function" ? k.label() : k.label]);
         this.paint(
           title,
           body,
-          filter !== null
-            ? keys(["type", "filter"], ["enter", "pick"], ["esc", "clear"])
-            : keys(["j/k", "move"], ["l", "open"], ["h", "up"], ["enter", "pick"], ["/", "filter"], ...extra, ["esc", "back"]),
+          typing
+            ? keys(["type", "filter"], ["ctrl+n/p", "move"], ["enter", "pick"], ["esc", "to the list"])
+            : keys(["j/k", "move"], ["l", "open"], ["h", "up"], ["enter", "pick"], ["/", "filter"], ...extra, filter ? ["esc", "clear filter"] : ["esc", "back"]),
           source.where(path),
         );
       };
@@ -394,22 +400,31 @@ export class Modals {
             if (it?.pick) return done(o.pick(path, it));
             if (!into()) return;
           } else if (k.name === "escape") {
-            if (filter === null) return done(null);
-            filter = null;
-          } else if (k.name === "down" || (filter === null && k.name === "j")) cursor = Math.min(now.length - 1, cursor + 1);
-          else if (k.name === "up" || (filter === null && k.name === "k")) cursor = Math.max(0, cursor - 1);
-          else if (k.name === "right" || (filter === null && k.name === "l")) {
+            // In the filter: back to the list (the filter stays). In the list: clear the filter, else go back.
+            if (typing) {
+              typing = false;
+              if (!filter) filter = null;
+            } else if (filter) {
+              filter = null;
+              cursor = firstReal();
+            } else return done(null);
+          } else if (k.name === "down" || (k.ctrl && k.name === "n") || (!typing && k.name === "j")) cursor = Math.min(now.length - 1, cursor + 1);
+          else if (k.name === "up" || (k.ctrl && k.name === "p") || (!typing && k.name === "k")) cursor = Math.max(0, cursor - 1);
+          else if (k.name === "right" || (!typing && k.name === "l")) {
             if (!into()) return;
-          } else if (k.name === "left" || (filter === null && k.name === "h")) {
+          } else if (k.name === "left" || (!typing && k.name === "h")) {
             if (!up()) return;
-          } else if (filter !== null) {
-            if (k.name === "backspace") filter = filter.slice(0, -1);
-            else if (printable(k)) filter += k.sequence;
+          } else if (typing) {
+            if (k.name === "backspace") filter = (filter ?? "").slice(0, -1);
+            else if (printable(k)) filter = (filter ?? "") + k.sequence;
             else return;
             cursor = firstReal();
           } else if (k.sequence === "g") cursor = 0;
           else if (k.sequence === "G") cursor = now.length - 1;
-          else if (k.sequence === "/") filter = "";
+          else if (k.sequence === "/") {
+            typing = true;
+            filter ??= "";
+          }
           else {
             const extra = o.keys?.find((x) => x.key === k.sequence);
             if (!extra) return;
@@ -426,8 +441,8 @@ export class Modals {
           draw();
         },
         paste: (text) => {
-          if (filter === null) return;
-          filter += text.replace(/\s+/g, " ");
+          if (!typing) return;
+          filter = (filter ?? "") + text.replace(/\s+/g, " ");
           cursor = firstReal();
           draw();
         },

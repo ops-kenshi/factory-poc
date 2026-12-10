@@ -1,0 +1,61 @@
+// The factory command (installed as ~/.local/bin/<alias> by preflight or `just set-alias`).
+//
+//   <alias> start           start the daemon in the background, then return (like `colima start`)
+//   <alias> stop            stop it
+//   <alias> restart
+//   <alias> status          is it running, and each project's last sync
+//   <alias> logs [-f]       the daemon's log
+//   <alias>                 the TUI (M3); until then, status
+import { loadConfig } from "@factory/core";
+import { BOLD, DIM, logs, start, status, stop } from "./service.ts";
+
+const config = loadConfig();
+const [command = "", ...rest] = process.argv.slice(2);
+
+const usage = () =>
+  console.log(
+    [
+      `${BOLD(config.alias)} ${DIM("· the software factory")}`,
+      "",
+      `  ${config.alias} start        start the daemon in the background`,
+      `  ${config.alias} stop         stop it`,
+      `  ${config.alias} restart      stop, then start`,
+      `  ${config.alias} status       is it running; each project's last sync`,
+      `  ${config.alias} logs [-f]    the daemon's log (-f follows it)`,
+      "",
+      DIM("  Rename the command with `just set-alias <name>`; check the machine with `just preflight`."),
+    ].join("\n"),
+  );
+
+let code = 0;
+switch (command) {
+  case "start":
+    code = await start(config);
+    break;
+  case "stop":
+    code = await stop(config);
+    break;
+  case "restart":
+    code = (await stop(config)) || (await start(config));
+    break;
+  case "status":
+    code = await status(config);
+    break;
+  case "logs":
+    code = logs(config, rest.includes("-f") || rest.includes("--follow"));
+    break;
+  case "":
+    code = await status(config);
+    console.log(DIM(`\nThe TUI comes in M3. \`${config.alias} help\` lists the commands.`));
+    break;
+  case "help":
+  case "-h":
+  case "--help":
+    usage();
+    break;
+  default:
+    console.error(`unknown command "${command}"\n`);
+    usage();
+    code = 2;
+}
+process.exit(code);

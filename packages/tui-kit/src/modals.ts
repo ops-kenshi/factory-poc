@@ -4,8 +4,8 @@
 import type { BoxRenderable, CliRenderer, KeyEvent } from "@opentui/core";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
-import { type DirEntry, listDir, repoBranch, tildify } from "./browse.ts";
+import { join, resolve } from "node:path";
+import { listDir, repoBranch, tildify } from "./browse.ts";
 import { ticker } from "./list.ts";
 import { Popup } from "./popup.ts";
 import { cut, dimSeg, keys, plain, type Seg, wrapSegs } from "./text.ts";
@@ -23,6 +23,29 @@ export type PickItem<T> = {
 };
 
 type Tone = "ok" | "ask";
+
+// An item in a tree browser. `open`: it has children (l goes in). `pick`: enter resolves with it. `tag`: dim text at
+// the column's right edge. `dim`: drawn dim (an item you can't do anything with).
+export type TreeItem = { id: string; label: string; tag?: string; open?: boolean; pick?: boolean; dim?: boolean };
+export type TreeLevel = { items: TreeItem[]; error?: string | null };
+export interface TreeSource {
+  // The items under `path` ([] is the top). May be async; each level is asked for once.
+  children(path: TreeItem[]): TreeLevel | Promise<TreeLevel>;
+  // Where you are, for the top border's right end.
+  where(path: TreeItem[]): string;
+  // A first row standing for the level you're in (the folder browser's `./`).
+  self?(path: TreeItem[]): TreeItem | null;
+  // Preview rows for `item`; null or absent: its children.
+  preview?(path: TreeItem[], item: TreeItem): Seg[][] | null;
+  // What an empty level says.
+  empty?: string;
+}
+// A key of the caller's own: resolve with a value, go somewhere, or reload (after a change such as showing hidden).
+export type TreeKey<R> = {
+  key: string;
+  label: string | (() => string);
+  run: (path: TreeItem[], item: TreeItem | null) => { done: R } | { go: TreeItem[] } | { refresh: true } | null;
+};
 
 // What the folder browser resolves with: a folder, or "type a path" from the folder it was in.
 export type BrowseResult = { kind: "path"; path: string } | { kind: "type"; dir: string };
@@ -203,48 +226,80 @@ export class Modals {
   }
 
   /**
-   * A folder browser like yazi, nearly as big as the screen: the parent folder, the folder you're in, and a preview
-   * of the one under the cursor (its folders, its files dim, and its branch when it's a git repo). The folder you're
-   * in is shown at the top right. j/k move, l goes into a folder, h back up, enter picks the folder under the cursor
-   * (the `./` row is the folder you're in), / filters, . shows hidden folders, ~ goes home, and t (with `allowType`)
-   * resolves with "type a path" so a caller can ask for one that doesn't exist yet. Null on esc.
+   * A tree browser like yazi, nearly as big as the screen: the parent level, the level you're in, and a preview of
+   * the item under the cursor (its children, or what `source.preview` gives). Where you are is shown at the right end
+   * of the top border. j/k move, l goes into an item that has children, h back up (the cursor lands on where you came
+   * from), enter picks an item (or goes into one that can't be picked), / filters. `keys` adds keys of its own.
+   * Children may load asynchronously ("loading…" until they come). Null on esc.
    */
-  browse(title: string, o: { start: string; note?: Seg[][]; allowType?: boolean; home?: string }): Promise<BrowseResult | null> {
+  tree<R>(title: string, source: TreeSource, o: { start?: TreeItem[]; pick: (path: TreeItem[], item: TreeItem) => R; keys?: TreeKey<R>[] }): Promise<R | null> {
     return new Promise((done_) => {
-      const home = o.home ?? homedir();
-      let dir = resolve(o.start);
-      let hidden = false;
+      let path: TreeItem[] = o.start ?? [];
       let filter: string | null = null;
       let offset = 0;
-      // Where the cursor was in each folder, for coming back to it.
-      const memory = new Map<string, number>();
-      const cache = new Map<string, ReturnType<typeof listDir>>();
-      const list = (path: string, dirsOnly: boolean) => {
-        const key = `${hidden}:${dirsOnly}:${path}`;
-        let v = cache.get(key);
-        if (!v) {
-          v = listDir(path, { hidden, dirsOnly });
-          cache.set(key, v);
+      // Where the cursor was at each level, for coming back to it.
+      const memory = new Map<string, string>();
+      const cache = new Map<string, TreeLevel | "loading">();
+      const keyOf = (p: TreeItem[]) => p.map((i) => i.id).join("\0");
+      let handler: Handler | null = null;
+      const level = (p: TreeItem[]): TreeLevel | "loading" => {
+        const key = keyOf(p);
+        const hit = cache.get(key);
+        if (hit) return hit;
+        let got: TreeLevel | Promise<TreeLevel>;
+        try {
+          got = source.children(p);
+        } catch (err) {
+          got = { items: [], error: err instanceof Error ? err.message : String(err) };
         }
-        return v;
+        if (!(got instanceof Promise)) {
+          cache.set(key, got);
+          return got;
+        }
+        cache.set(key, "loading");
+        got
+          .catch((err: unknown): TreeLevel => ({ items: [], error: err instanceof Error ? err.message : String(err) }))
+          .then((v) => {
+            cache.set(key, v);
+            if (this.active === handler) {
+              if (keyOf(path) === key && cursorId) cursor = Math.max(0, items().findIndex((i) => i.id === cursorId));
+              draw();
+            }
+          });
+        return "loading";
       };
-      // The folder you're in: `./` first, then its folders (filtered).
-      const items = () => {
-        const { entries, error } = list(dir, true);
+      // The level you're in: the self row (if any), then its items, filtered.
+      const items = (): TreeItem[] => {
+        const l = level(path);
+        const all = l === "loading" ? [] : l.items;
         const words = (filter ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-        const shown = words.length ? entries.filter((e) => words.every((w) => e.name.toLowerCase().includes(w))) : entries;
-        const self: DirEntry = { name: ".", dir: true, repo: existsSync(join(dir, ".git")) };
-        return { items: [self, ...shown], total: entries.length, error };
+        const shown = words.length ? all.filter((i) => words.every((w) => i.label.toLowerCase().includes(w))) : all;
+        const self = source.self?.(path);
+        return self ? [self, ...shown] : shown;
       };
-      const first = () => (items().items.length > 1 ? 1 : 0);
-      let cursor = first();
-      const go = (to: string, focus?: string) => {
-        memory.set(dir, cursor);
-        dir = to;
+      const firstReal = () => (source.self?.(path) && items().length > 1 ? 1 : 0);
+      let cursor = firstReal();
+      // The item the cursor should land on once a level loads.
+      let cursorId: string | null = null;
+      const go = (to: TreeItem[], focus?: string) => {
+        const here = items()[cursor];
+        if (here) memory.set(keyOf(path), here.id);
+        path = to;
         filter = null;
         offset = 0;
-        const now = items().items;
-        cursor = focus ? Math.max(0, now.findIndex((e) => e.name === focus)) : (memory.get(to) ?? first());
+        cursorId = focus ?? memory.get(keyOf(to)) ?? null;
+        const now = items();
+        const at = cursorId ? now.findIndex((i) => i.id === cursorId) : -1;
+        cursor = at >= 0 ? at : firstReal();
+      };
+
+      // Label on the left, tag (dim) at the column's right edge.
+      const cell = (text: Seg, tag: string | undefined, w: number): Seg[] => {
+        const t = tag ? ` ${tag}` : "";
+        const tw = Math.min(Bun.stringWidth(t), Math.max(0, w - 6));
+        const lw = w - tw;
+        const label = cut(text.text, lw);
+        return [{ ...text, text: label }, { text: " ".repeat(Math.max(0, lw - Bun.stringWidth(label))) }, ...(tw ? [dimSeg(cut(t, tw))] : [])];
       };
 
       const draw = () => {
@@ -253,134 +308,181 @@ export class Modals {
         this.popup.resize(width);
         const inner = width - 4;
         const sep: Seg = { text: " │ ", fg: theme.border };
-        const pw = Math.max(12, Math.floor(inner * 0.2));
+        const pw = Math.max(12, Math.floor(inner * 0.22));
         const cw = Math.floor((inner - pw - 6) * 0.45);
         const vw = inner - pw - cw - 6;
-        const note = o.note ?? [];
-        const noteRows = note.flatMap((l) => wrapSegs(l, inner)).length + (note.length ? 1 : 0);
-        const rows = Math.max(5, Math.min(40, this.renderer.height - 8 - noteRows - (filter !== null ? 1 : 0)));
+        const rows = Math.max(5, Math.min(40, this.renderer.height - 6 - (filter !== null ? 1 : 0)));
 
-        const { items: here, total, error } = items();
+        const here = items();
+        const lvl = level(path);
         cursor = Math.max(0, Math.min(cursor, here.length - 1));
         if (cursor < offset) offset = cursor;
         if (cursor >= offset + rows) offset = cursor - rows + 1;
 
-        // The parent folder, with the one you're in bold.
+        // The parent level, with where you are bold.
         const parentCol: Seg[][] = [];
-        if (dir !== "/") {
-          const up = list(dirname(dir), true).entries;
-          const at = up.findIndex((e) => e.name === basename(dir));
-          const start = Math.max(0, Math.min(at - Math.floor(rows / 2), up.length - rows));
-          for (const [i, e] of up.slice(start, start + rows).entries()) {
-            const mine = start + i === at;
-            parentCol.push([{ text: `  ${plain(e.name)}/`, bold: mine, fg: mine ? undefined : theme.dim }]);
+        if (path.length) {
+          const up = level(path.slice(0, -1));
+          if (up === "loading") parentCol.push([dimSeg("  loading…")]);
+          else {
+            const at = up.items.findIndex((i) => i.id === path.at(-1)!.id);
+            const start = Math.max(0, Math.min(at - Math.floor(rows / 2), up.items.length - rows));
+            for (const [n, i] of up.items.slice(start, start + rows).entries()) {
+              const mine = start + n === at;
+              parentCol.push(cell({ text: `  ${plain(i.label)}`, bold: mine, fg: mine ? undefined : theme.dim }, i.tag, pw));
+            }
           }
         }
 
-        // The folder you're in.
-        const accent = theme.focus;
-        const curCol: Seg[][] = here.slice(offset, offset + rows).map((e, i) => {
-          const on = offset + i === cursor;
-          const label = e.name === "." ? "./" : `${plain(e.name)}/`;
-          const row: Seg[] = [{ text: `${on ? "▶" : " "} ${cut(label, cw - 2 - (e.repo ? 4 : 0))}`, fg: on ? accent : undefined, bold: on }];
-          if (e.name === ".") row.push(dimSeg("  this folder"));
-          if (e.repo) row.push(dimSeg(" git"));
-          return row;
+        // The level you're in.
+        const curCol: Seg[][] = here.slice(offset, offset + rows).map((i, n) => {
+          const on = offset + n === cursor;
+          return cell({ text: `${on ? "▶" : " "} ${plain(i.label)}`, fg: on ? theme.focus : i.dim ? theme.dim : undefined, bold: on }, i.tag, cw);
         });
-        if (error) curCol.push([dimSeg(`  ${error}`)]);
-        else if (!total) curCol.push([dimSeg("  no folders in here")]);
+        if (lvl === "loading") curCol.push([dimSeg("  loading…")]);
+        else if (lvl.error) curCol.push([{ text: `  ${plain(lvl.error)}`, fg: theme.failure }]);
+        else if (!lvl.items.length) curCol.push([dimSeg(`  ${source.empty ?? "nothing in here"}`)]);
 
-        // A preview of the folder under the cursor.
-        const target = here[cursor] && here[cursor]!.name !== "." ? join(dir, here[cursor]!.name) : dir;
-        const prevCol: Seg[][] = [];
-        if (existsSync(join(target, ".git"))) prevCol.push([{ text: `git repo · ${plain(repoBranch(target) ?? "unknown branch")}`, fg: theme.focus }], []);
-        const inside = list(target, false);
-        if (inside.error) prevCol.push([dimSeg(inside.error)]);
-        else if (!inside.entries.length) prevCol.push([dimSeg("empty folder")]);
-        for (const e of inside.entries.slice(0, rows - prevCol.length)) prevCol.push(e.dir ? [{ text: `${plain(e.name)}/` }] : [dimSeg(plain(e.name))]);
+        // A preview of the item under the cursor.
+        const it = here[cursor];
+        let prevCol: Seg[][] = [];
+        const custom = it ? source.preview?.(path, it) : null;
+        if (custom) prevCol = custom.map((r) => fit(r, vw));
+        else if (it?.open) {
+          const below = level([...path, it]);
+          if (below === "loading") prevCol.push([dimSeg("loading…")]);
+          else if (below.error) prevCol.push([{ text: plain(below.error), fg: theme.failure }]);
+          else if (!below.items.length) prevCol.push([dimSeg(source.empty ?? "nothing in here")]);
+          else for (const c of below.items) prevCol.push(cell({ text: plain(c.label), fg: c.dim ? theme.dim : undefined }, c.tag, vw));
+        }
 
-        const body: Seg[][] = [...note];
-        if (note.length) body.push([]);
-        if (filter !== null) body.push([{ text: `/${plain(filter)}`, bold: true }, dimSeg(`  ${here.length - 1} of ${total}`)]);
+        const body: Seg[][] = [];
+        const total = lvl === "loading" ? 0 : lvl.items.length;
+        if (filter !== null) body.push([{ text: `/${plain(filter)}`, bold: true }, dimSeg(`  ${here.length - (source.self?.(path) ? 1 : 0)} of ${total}`)]);
         for (let r = 0; r < rows; r++) body.push([...fit(parentCol[r] ?? [], pw), sep, ...fit(curCol[r] ?? [], cw), sep, ...fit(prevCol[r] ?? [], vw)]);
+        const extra = (o.keys ?? []).map((k): [string, string] => [k.key, typeof k.label === "function" ? k.label() : k.label]);
         this.paint(
           title,
           body,
           filter !== null
             ? keys(["type", "filter"], ["enter", "pick"], ["esc", "clear"])
-            : keys(
-                ["j/k", "move"],
-                ["l", "open"],
-                ["h", "up"],
-                ["enter", "pick"],
-                ["/", "filter"],
-                [".", hidden ? "hide dot folders" : "dot folders"],
-                ["~", "home"],
-                ...((o.allowType ? [["t", "type a path"]] : []) as [string, string][]),
-                ["esc", "back"],
-              ),
-          tildify(dir, home),
+            : keys(["j/k", "move"], ["l", "open"], ["h", "up"], ["enter", "pick"], ["/", "filter"], ...extra, ["esc", "back"]),
+          source.where(path),
         );
       };
-      const done = (v: BrowseResult | null) => {
+      const done = (v: R | null) => {
         this.close();
         done_(v);
       };
       const into = () => {
-        const it = items().items[cursor];
-        if (!it || it.name === ".") return false;
-        go(join(dir, it.name));
+        const it = items()[cursor];
+        if (!it?.open) return false;
+        go([...path, it]);
         return true;
       };
       const up = () => {
-        if (dir === "/") return false;
-        go(dirname(dir), basename(dir));
+        if (!path.length) return false;
+        go(path.slice(0, -1), path.at(-1)!.id);
         return true;
       };
-      this.show(
-        {
-          draw,
-          key: (k) => {
-            const now = items().items;
-            if (isEnter(k)) {
-              const it = now[cursor];
-              return it ? done({ kind: "path", path: it.name === "." ? dir : join(dir, it.name) }) : undefined;
-            }
-            if (k.name === "escape") {
-              if (filter === null) return done(null);
-              filter = null;
-            } else if (k.name === "down" || (filter === null && k.name === "j")) cursor = Math.min(now.length - 1, cursor + 1);
-            else if (k.name === "up" || (filter === null && k.name === "k")) cursor = Math.max(0, cursor - 1);
-            else if (k.name === "right" || (filter === null && k.name === "l")) {
-              if (!into()) return;
-            } else if (k.name === "left" || (filter === null && k.name === "h")) {
-              if (!up()) return;
-            } else if (filter !== null) {
-              if (k.name === "backspace") filter = filter.slice(0, -1);
-              else if (printable(k)) filter += k.sequence;
-              else return;
-              cursor = first();
-            } else if (k.sequence === "g") cursor = 0;
-            else if (k.sequence === "G") cursor = now.length - 1;
-            else if (k.sequence === "/") filter = "";
-            else if (k.sequence === "~") go(home);
-            else if (k.sequence === ".") {
-              const name = now[cursor]?.name;
-              hidden = !hidden;
-              cursor = Math.max(0, items().items.findIndex((e) => e.name === name));
-            } else if (k.sequence === "t" && o.allowType) return done({ kind: "type", dir });
+      handler = {
+        draw,
+        key: (k) => {
+          const now = items();
+          if (isEnter(k)) {
+            const it = now[cursor];
+            if (it?.pick) return done(o.pick(path, it));
+            if (!into()) return;
+          } else if (k.name === "escape") {
+            if (filter === null) return done(null);
+            filter = null;
+          } else if (k.name === "down" || (filter === null && k.name === "j")) cursor = Math.min(now.length - 1, cursor + 1);
+          else if (k.name === "up" || (filter === null && k.name === "k")) cursor = Math.max(0, cursor - 1);
+          else if (k.name === "right" || (filter === null && k.name === "l")) {
+            if (!into()) return;
+          } else if (k.name === "left" || (filter === null && k.name === "h")) {
+            if (!up()) return;
+          } else if (filter !== null) {
+            if (k.name === "backspace") filter = filter.slice(0, -1);
+            else if (printable(k)) filter += k.sequence;
             else return;
-            draw();
-          },
-          paste: (text) => {
-            if (filter === null) return;
-            filter += text.replace(/\s+/g, " ");
-            cursor = first();
-            draw();
-          },
+            cursor = firstReal();
+          } else if (k.sequence === "g") cursor = 0;
+          else if (k.sequence === "G") cursor = now.length - 1;
+          else if (k.sequence === "/") filter = "";
+          else {
+            const extra = o.keys?.find((x) => x.key === k.sequence);
+            if (!extra) return;
+            const act = extra.run(path, now[cursor] ?? null);
+            if (!act) return;
+            if ("done" in act) return done(act.done);
+            if ("go" in act) go(act.go);
+            if ("refresh" in act) {
+              const id = now[cursor]?.id;
+              cache.clear();
+              cursor = Math.max(0, items().findIndex((i) => i.id === id));
+            }
+          }
+          draw();
         },
-        "ok",
-      );
+        paste: (text) => {
+          if (filter === null) return;
+          filter += text.replace(/\s+/g, " ");
+          cursor = firstReal();
+          draw();
+        },
+      };
+      this.show(handler, "ok");
+    });
+  }
+
+  /**
+   * A folder browser on `tree`: folders only, `./` first to pick the folder you're in, repos tagged `git`, and a
+   * preview of the folder under the cursor (its folders, its files dim, and its branch when it's a git repo).
+   * . shows dot folders, ~ goes home, and t (with `allowType`) resolves with "type a path" so a caller can ask for
+   * one that doesn't exist yet.
+   */
+  browse(title: string, o: { start: string; allowType?: boolean; home?: string }): Promise<BrowseResult | null> {
+    const home = o.home ?? homedir();
+    let hidden = false;
+    const abs = (p: TreeItem[]) => `/${p.map((i) => i.id).join("/")}`;
+    const node = (name: string, repo = false): TreeItem => ({ id: name, label: `${name}/`, tag: repo ? "git" : undefined, open: true, pick: true });
+    const pathOf = (dir: string) => resolve(dir).split("/").filter(Boolean).map((n) => node(n));
+    const source: TreeSource = {
+      children: (p) => {
+        const { entries, error } = listDir(abs(p), { hidden, dirsOnly: true });
+        return { items: entries.map((e) => node(e.name, e.repo)), error };
+      },
+      self: (p) => ({ id: ".", label: "./", tag: existsSync(join(abs(p), ".git")) ? "this folder · git" : "this folder", pick: true }),
+      empty: "no folders in here",
+      where: (p) => tildify(abs(p), home),
+      preview: (p, it) => {
+        const target = it.id === "." ? abs(p) : join(abs(p), it.id);
+        const rows: Seg[][] = [];
+        if (existsSync(join(target, ".git"))) rows.push([{ text: `git repo · ${plain(repoBranch(target) ?? "unknown branch")}`, fg: theme.focus }], []);
+        const inside = listDir(target, { hidden });
+        if (inside.error) rows.push([dimSeg(inside.error)]);
+        else if (!inside.entries.length) rows.push([dimSeg("empty folder")]);
+        for (const e of inside.entries.slice(0, 60)) rows.push(e.dir ? [{ text: `${plain(e.name)}/` }] : [dimSeg(plain(e.name))]);
+        return rows;
+      },
+    };
+    const keys: TreeKey<BrowseResult>[] = [
+      {
+        key: ".",
+        label: () => (hidden ? "hide dot folders" : "dot folders"),
+        run: () => {
+          hidden = !hidden;
+          return { refresh: true };
+        },
+      },
+      { key: "~", label: "home", run: () => ({ go: pathOf(home) }) },
+    ];
+    if (o.allowType) keys.push({ key: "t", label: "type a path", run: (p) => ({ done: { kind: "type", dir: abs(p) } }) });
+    return this.tree<BrowseResult>(title, source, {
+      start: pathOf(o.start),
+      pick: (p, it) => ({ kind: "path", path: it.id === "." ? abs(p) : join(abs(p), it.id) }),
+      keys,
     });
   }
 

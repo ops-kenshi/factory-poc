@@ -165,3 +165,35 @@ test("in the tree's filter ctrl+n/p move; esc goes back to the list, then clears
   expect(await r).toBeNull();
   t.renderer.destroy();
 });
+
+test("pickMany toggles rows with space, starts from what's chosen, and esc keeps nothing", async () => {
+  const t = await createTestRenderer({ width: 100, height: 24 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  const items = ["to do", "backlog", "review"].map((s) => ({ label: s, value: s }));
+  const frame = async () => {
+    await Bun.sleep(20);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
+
+  const r = m.pickMany("Triage", items, { chosen: ["review"] });
+  expect(await frame()).toContain("1 chosen");
+  t.mockInput.pressKey(" ");
+  t.mockInput.pressKey("j");
+  t.mockInput.pressKey("j");
+  t.mockInput.pressKey(" ");
+  const f = await frame();
+  expect(f).toMatch(/✓ to do/);
+  expect(f).toMatch(/· review/);
+  t.mockInput.pressEnter();
+  expect(await r).toEqual(["to do"]);
+
+  const again = m.pickMany("Triage", items, { chosen: ["review"] });
+  t.mockInput.pressKey(" ");
+  t.mockInput.pressEscape();
+  expect(await again).toBeNull();
+  t.renderer.destroy();
+});

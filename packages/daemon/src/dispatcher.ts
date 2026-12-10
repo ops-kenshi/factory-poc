@@ -65,7 +65,9 @@ export type Action =
   | { kind: "createStages"; workId: string }
   | { kind: "workStatus"; workId: string; status: WorkStatus; reason?: string | null; event?: NewEvent }
   | { kind: "stage"; workId: string; name: StageName; state: StageState }
-  | { kind: "cancelWork"; workId: string };
+  | { kind: "cancelWork"; workId: string }
+  // A snapshot at the newest footprint (before a go: restoring it undoes what the run changes on ClickUp).
+  | { kind: "snapshot"; projectId: string; name: string; workId: string };
 
 const stageJob = (w: Work, type: string, seq: number): Action => ({
   kind: "enqueue",
@@ -169,6 +171,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const w = e.workId ? snap.work(e.workId) : null;
       if (!w || w.status !== "pending") return [];
       return [
+        { kind: "snapshot", projectId: w.projectId, name: `before go WO-${w.number}`, workId: w.id },
         { kind: "createStages", workId: w.id },
         { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.started", source: "dispatcher" } },
         {
@@ -325,6 +328,11 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
       case "stage":
         db.works.setStage(a.workId, a.name, a.state);
         break;
+      case "snapshot": {
+        const s = db.footprints.snapshots.create({ projectId: a.projectId, name: a.name, seq: db.footprints.head(a.projectId), auto: true, workId: a.workId });
+        emit({ kind: "snapshot.created", source: "dispatcher", workId: a.workId, payload: { id: s.id, name: s.name, seq: s.seq } });
+        break;
+      }
       case "cancelWork":
         for (const j of db.jobs.ofWork(a.workId)) {
           if (j.state === "queued" || j.state === "leased" || j.state === "waiting") db.jobs.setState(j.id, "cancelled");

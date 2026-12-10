@@ -4,6 +4,7 @@
 import { type AgentSpec, sessionName } from "@factory/agent";
 import type { ClickUp } from "@factory/clickup";
 import { isTriage, type Job, type Run, type Settings, type Work } from "@factory/core";
+import { tracked } from "./footprints.ts";
 import type { Db } from "@factory/db";
 import {
   addWorktree,
@@ -174,7 +175,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
     // Moves the work's cards to a step's status ("ai working" after go).
     "tracker.move": {
       kind: "shell",
-      async run(job) {
+      async run(job, run) {
         const { work, settings } = load(ctx, job);
         const step = String(job.payload.to ?? "ai working") as keyof Settings["statuses"];
         const status = settings.statuses[step];
@@ -187,8 +188,8 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
                 return now !== undefined && isTriage(settings, now);
               })
             : work.cards;
-        const api = (await ctx.clickup()).api;
-        for (const wc of cards) await api.setStatus(wc.cardId, status);
+        const cu = tracked((await ctx.clickup()).api, ctx.db, { projectId: work.projectId, workId: work.id, jobId: job.id, runId: run.id });
+        for (const wc of cards) await cu.setStatus(wc.cardId, status);
         return { ok: true, summary: { cards: cards.length, status } };
       },
     },
@@ -267,12 +268,13 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         });
 
         const api = (await ctx.clickup()).api;
+        const cu = tracked(api, ctx.db, { projectId: work.projectId, workId: work.id, jobId: job.id, runId: run.id });
         const moved: string[] = [];
         for (const wc of work.cards) {
           const comments = await api.getComments(wc.cardId);
-          if (!comments.some((c) => c.comment_text.includes(url))) await api.addComment(wc.cardId, `Pull request for WO-${work.number} (${work.title}): ${url}`);
+          if (!comments.some((c) => c.comment_text.includes(url))) await cu.addComment(wc.cardId, `Pull request for WO-${work.number} (${work.title}): ${url}`);
           if (ctx.db.works.openWithCard(work.projectId, wc.cardId, work.id).length === 0) {
-            await api.setStatus(wc.cardId, human);
+            await cu.setStatus(wc.cardId, human);
             moved.push(wc.cardId);
           }
         }

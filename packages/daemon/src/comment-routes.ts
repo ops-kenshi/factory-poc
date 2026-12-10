@@ -2,7 +2,7 @@
 //   GET   /projects/:id/cards/:card/comments          newest first, each with its images
 //   GET   /projects/:id/cards/:card/images/:key       an image's bytes (the card's attachment with that id)
 import type { ClickUp } from "@factory/clickup";
-import type { CardComment } from "@factory/core";
+import type { CardComment, CommentLine, CommentSpan } from "@factory/core";
 import type { Db } from "@factory/db";
 import { HttpError, json, type RouteFn } from "./server.ts";
 
@@ -30,6 +30,49 @@ export function commentImages(blocks: unknown): { key: string; name: string }[] 
     const name = String(image.name ?? image.title ?? "image");
     return [{ key: attachmentKey(image.url), name: safeDecode(name) }];
   });
+}
+
+// A comment's rich text (its `comment` blocks) as lines with their formatting, as cards reads it: a block's text
+// carries its inline formatting; each "\n" ends a line and carries that line's (list, header, quote, code block).
+// Images and other embeds are left out (images come with `images`).
+export function commentLines(blocks: unknown): CommentLine[] {
+  if (!Array.isArray(blocks)) return [];
+  const lines: CommentLine[] = [];
+  let spans: CommentSpan[] = [];
+  for (const b of blocks) {
+    if (!b || typeof b !== "object" || typeof b.text !== "string" || (b.type && b.type !== "text" && b.type !== "tag" && b.type !== "emoticon")) continue;
+    const a = (b.attributes ?? {}) as Record<string, unknown>;
+    const parts = (b.text as string).split("\n");
+    parts.forEach((text, i) => {
+      if (i > 0) {
+        lines.push({ spans, ...lineAttributes(a) });
+        spans = [];
+      }
+      if (!text) return;
+      const span: CommentSpan = { text };
+      if (a.bold) span.bold = true;
+      if (a.italic) span.italic = true;
+      if (a.code) span.code = true;
+      if (a.strike) span.strike = true;
+      if (typeof a.link === "string") span.link = a.link;
+      spans.push(span);
+    });
+  }
+  if (spans.length) lines.push({ spans });
+  // A trailing empty line is ClickUp's end of text, not a blank line.
+  while (lines.length && !lines.at(-1)!.spans.length && !lines.at(-1)!.list) lines.pop();
+  return lines;
+}
+
+function lineAttributes(a: Record<string, unknown>): Omit<CommentLine, "spans"> {
+  const out: Omit<CommentLine, "spans"> = {};
+  const list = (a.list as { list?: unknown } | undefined)?.list ?? a.list;
+  if (list === "bullet" || list === "ordered" || list === "checked" || list === "unchecked") out.list = list;
+  if (typeof a.indent === "number" && a.indent > 0) out.indent = a.indent;
+  if (typeof a.header === "number") out.header = a.header;
+  if (a.blockquote) out.quote = true;
+  if (a["code-block"]) out.code = true;
+  return out;
 }
 
 const safeDecode = (s: string) => {
@@ -79,7 +122,7 @@ export function commentRoutes(route: RouteFn, o: { db: Db; clickup: () => Promis
   route("GET", "/projects/:id/cards/:card/comments", async ({ params }) => {
     card(params.id!, params.card!);
     const comments = await upstream(async () => (await o.clickup()).api.getComments(params.card!));
-    const images = comments.map((c) => commentImages((c as { comment?: unknown }).comment));
+    const images = comments.map((c) => commentImages(c.comment));
     // Which images download: only asked when there are some.
     const files = images.some((l) => l.length) ? await upstream(() => attachments(params.card!)) : new Map<string, string>();
     const out: CardComment[] = comments
@@ -88,6 +131,7 @@ export function commentRoutes(route: RouteFn, o: { db: Db; clickup: () => Promis
         author: c.user?.username ?? "someone",
         text: c.comment_text ?? "",
         date: Number(c.date) || 0,
+        lines: commentLines(c.comment),
         images: images[i]!.map((m) => ({ key: files.has(m.key) ? m.key : null, name: m.name })),
       }))
       .sort((a, b) => b.date - a.date);

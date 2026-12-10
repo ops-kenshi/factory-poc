@@ -52,6 +52,26 @@ export interface RunPrompt {
   system: string | null;
 }
 
+// A run of a comment's text with its inline formatting.
+export interface CommentSpan {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  code?: boolean;
+  strike?: boolean;
+  link?: string;
+}
+
+// A line of a comment's rich text, with its line formatting: a list item (with its indent), a header, a quote, code.
+export interface CommentLine {
+  spans: CommentSpan[];
+  list?: "bullet" | "ordered" | "checked" | "unchecked";
+  indent?: number;
+  header?: number;
+  quote?: boolean;
+  code?: boolean;
+}
+
 // A comment on a card, as GET /projects/:id/cards/:card/comments gives it (newest first).
 export interface CardComment {
   id: string;
@@ -59,6 +79,8 @@ export interface CardComment {
   text: string;
   // Milliseconds since the epoch.
   date: number;
+  // Its rich text as ClickUp keeps it (bold, lists, …), line by line; empty when it has none (text is shown).
+  lines: CommentLine[];
   // The images in it, in order: `key` is its attachment's id, for GET /projects/:id/cards/:card/images/:key (null
   // when the card has no copy that downloads: shown by name only).
   images: { key: string | null; name: string }[];

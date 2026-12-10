@@ -31,6 +31,7 @@ function defaultLauncher(): Launcher {
     start: (spec) => (real ? real.start(spec) : missing(claude ? "tmux" : "claude")),
     state: (dir, session) => (real ? real.state(dir, session) : { state: "lost" }),
     kill: (session) => real?.kill(session),
+    sessions: () => real?.sessions() ?? [],
   };
 }
 
@@ -136,7 +137,10 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
   log.append({ kind: "daemon.started", source: "daemon", payload: { pid: process.pid } });
   runner.recover();
   dispatcher.drain();
-  const timers = deps.loop === false ? [] : [setInterval(tick, TICK_MS), setInterval(() => runner.reap(), REAP_MS)];
+  const timers = deps.loop === false ? [] : [setInterval(tick, TICK_MS), setInterval(() => {
+          runner.reap();
+          runner.closeFinished();
+        }, REAP_MS)];
   projects.startAll();
 
   return { url: server ? `http://127.0.0.1:${server.port}` : null, fetch, secret, db, stop, stopped, tick, dispatcher, runner };

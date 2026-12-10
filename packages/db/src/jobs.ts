@@ -125,6 +125,12 @@ export function jobsRepo(sqlite: Database) {
         .filter((j) => !type || j.type === type);
     },
 
+    // The newest run that used this tmux session.
+    runBySession(session: string): Run | null {
+      const r = sqlite.query<RunRow, [string]>("SELECT * FROM runs WHERE tmux_session = ? ORDER BY started_at DESC, rowid DESC LIMIT 1").get(session);
+      return r ? toRun(r) : null;
+    },
+
     // A work's jobs, oldest first.
     ofWork(workId: string): Job[] {
       return sqlite.query<JobRow, [string]>("SELECT * FROM jobs WHERE work_id = ? ORDER BY created_at, rowid").all(workId).map(toJob);

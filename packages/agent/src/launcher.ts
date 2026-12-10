@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { claudeArgs, type ClaudeRun, readExitCode } from "./claude.ts";
 import { writeRunScript } from "./run-script.ts";
-import { hasSession, killSession, newSession } from "./tmux.ts";
+import { hasSession, killSession, listSessions, newSession } from "./tmux.ts";
 
 export interface AgentSpec {
   dir: string;
@@ -21,6 +21,8 @@ export interface Launcher {
   start(spec: AgentSpec): Promise<{ tmuxSession: string }>;
   state(dir: string, tmuxSession: string | null): RunState;
   kill(tmuxSession: string): void;
+  // The sessions it has open, finished ones included (remain-on-exit), so they can be closed later.
+  sessions?(): string[];
 }
 
 export class TmuxLauncher implements Launcher {
@@ -55,5 +57,9 @@ export class TmuxLauncher implements Launcher {
 
   kill(tmuxSession: string): void {
     killSession(this.o.tmux, tmuxSession);
+  }
+
+  sessions(): string[] {
+    return listSessions(this.o.tmux);
   }
 }

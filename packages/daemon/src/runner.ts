@@ -11,6 +11,8 @@ import { join } from "node:path";
 import type { EventLog } from "./event-log.ts";
 
 export const LEASE_MS = 60_000;
+// A finished run's tmux session stays open this long, so its output can still be read by attaching.
+export const KEEP_SESSION_MS = 10 * 60_000;
 const HEARTBEAT_MS = 15_000;
 
 export type Verdict = { ok: true; events?: NewEvent[]; summary?: Record<string, unknown> } | { ok: false; error: string };
@@ -156,6 +158,16 @@ export function createRunner(o: {
   };
 
   // Leases that ran out: the run is lost unless this daemon still watches it (then it's renewed).
+  // Closes sessions whose run finished more than KEEP_SESSION_MS ago. Sessions no run of this db knows are left alone
+  // (another FACTORY_HOME may share the socket).
+  const closeFinished = (now = Date.now()) => {
+    for (const session of launcher.sessions?.() ?? []) {
+      const run = db.jobs.runBySession(session);
+      if (!run || run.outcome === "running" || active.has(run.id) || busy.has(run.id)) continue;
+      if ((run.finishedAt ?? 0) <= now - KEEP_SESSION_MS) launcher.kill(session);
+    }
+  };
+
   const reap = () => {
     for (const lease of db.jobs.expiredLeases()) {
       if (active.has(lease.runId) || busy.has(lease.runId)) {
@@ -178,6 +190,7 @@ export function createRunner(o: {
     },
     recover,
     reap,
+    closeFinished,
     active: () => [...active.values()].map((a) => a.run),
     // Stops a work's agent runs: their tmux sessions end, so the next poll finds them lost.
     killWork: (workId: string) => {

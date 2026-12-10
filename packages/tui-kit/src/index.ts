@@ -9,3 +9,4 @@ export { RowList, type Row, ticker } from "./list.ts";
 export { OutputLog } from "./log.ts";
 export { Bar } from "./bar.ts";
 export { Popup } from "./popup.ts";
+export { Modals, type PickItem } from "./modals.ts";

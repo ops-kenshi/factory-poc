@@ -1,36 +1,45 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_PORT, loadConfig, paths, readConfigFile, writeConfigFile } from "./config.ts";
+import { configPath, DEFAULT_ALIAS, DEFAULT_PORT, loadConfig, readConfigFile, writeConfigFile } from "./config.ts";
 
 const dirs: string[] = [];
-const tempHome = () => {
+const tempEnv = () => {
   const dir = mkdtempSync(join(tmpdir(), "factory-config-"));
   dirs.push(dir);
-  return join(dir, "home");
+  return { FACTORY_CONFIG_DIR: join(dir, "config"), FACTORY_HOME: join(dir, "home") };
 };
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
 
-test("writeConfigFile creates the home dir and merges keys", () => {
-  const home = tempHome();
-  writeConfigFile(home, { port: 9000 });
-  writeConfigFile(home, { tokenSource: "factory-keychain" });
-  expect(readConfigFile(home)).toEqual({ port: 9000, tokenSource: "factory-keychain" });
-  expect(statSync(home).mode & 0o777).toBe(0o700);
+test("writeConfigFile creates the config dir and merges keys", () => {
+  const env = tempEnv();
+  writeConfigFile({ port: 9000 }, env);
+  writeConfigFile({ alias: "fac" }, env);
+  expect(readConfigFile(env)).toEqual({ port: 9000, alias: "fac" });
+  expect(statSync(env.FACTORY_CONFIG_DIR).mode & 0o777).toBe(0o700);
 });
 
 test("loadConfig defaults, reads config.json, and lets FACTORY_* override", () => {
-  const home = tempHome();
-  expect(loadConfig({ FACTORY_HOME: home })).toMatchObject({ home, port: DEFAULT_PORT, tokenSource: "cards-keychain" });
-  writeConfigFile(home, { port: 9000 });
-  expect(loadConfig({ FACTORY_HOME: home }).port).toBe(9000);
-  expect(loadConfig({ FACTORY_HOME: home, FACTORY_PORT: "9100" }).port).toBe(9100);
+  const env = tempEnv();
+  expect(loadConfig(env)).toMatchObject({ home: env.FACTORY_HOME, alias: DEFAULT_ALIAS, repo: null, port: DEFAULT_PORT, tokenSource: "cards-keychain" });
+  writeConfigFile({ port: 9000, repo: "/src/factory" }, env);
+  expect(loadConfig(env)).toMatchObject({ port: 9000, repo: "/src/factory" });
+  expect(loadConfig({ ...env, FACTORY_PORT: "9100" }).port).toBe(9100);
+});
+
+test("loadConfig moves an old <home>/config.json into the config dir once", () => {
+  const env = tempEnv();
+  mkdirSync(env.FACTORY_HOME, { recursive: true });
+  writeFileSync(join(env.FACTORY_HOME, "config.json"), JSON.stringify({ tokenSource: "factory-keychain" }));
+  expect(loadConfig(env).tokenSource).toBe("factory-keychain");
+  expect(existsSync(join(env.FACTORY_HOME, "config.json"))).toBe(false);
+  expect(existsSync(configPath(env))).toBe(true);
 });
 
 test("loadConfig refuses a token source that no longer exists", () => {
-  const home = tempHome();
-  writeConfigFile(home, {});
-  writeFileSync(paths(home).config, JSON.stringify({ tokenSource: "env" }));
-  expect(() => loadConfig({ FACTORY_HOME: home })).toThrow(/tokenSource/);
+  const env = tempEnv();
+  writeConfigFile({}, env);
+  writeFileSync(configPath(env), JSON.stringify({ tokenSource: "env" }));
+  expect(() => loadConfig(env)).toThrow(/tokenSource/);
 });

@@ -91,3 +91,36 @@ test("the browser: l goes in, h comes back to where you were, enter picks, ./ is
   expect(await r).toEqual({ kind: "type", dir: join(root, "dev") });
   t.renderer.destroy();
 });
+
+test("the tree loads levels asynchronously, goes into what can't be picked, and puts tags at the right edge", async () => {
+  const t = await createTestRenderer({ width: 120, height: 24 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  const asked: string[] = [];
+  const source = {
+    children: async (path: { id: string }[]) => {
+      asked.push(path.map((p) => p.id).join("/") || "top");
+      await Bun.sleep(10);
+      return path.length === 0
+        ? { items: [{ id: "eng", label: "Engineering", open: true }, { id: "ops", label: "Ops", open: true }] }
+        : { items: [{ id: "f1", label: "Sprint", tag: "2 lists", pick: true }] };
+    },
+    where: (path: { label: string }[]) => path.map((p) => p.label).join(" › ") || "top",
+  };
+  const r = m.tree("Pick", source, { pick: (path, item) => `${path.map((p) => p.id).join("/")}/${item.id}` });
+  await Bun.sleep(30);
+  // enter on a space goes in; enter on the folder picks it.
+  t.mockInput.pressEnter();
+  await Bun.sleep(30);
+  await t.renderOnce();
+  const row = t.captureCharFrame().split("\n").find((l) => l.includes("Sprint"))!;
+  expect(row).toMatch(/▶ Sprint {10,}2 lists │/);
+  expect(t.captureCharFrame()).toContain("Engineering ─");
+  t.mockInput.pressEnter();
+  expect(await r).toBe("eng/f1");
+  // Each level was asked for once (the preview of Engineering loaded it before going in).
+  expect(asked.filter((a) => a === "eng")).toHaveLength(1);
+  t.renderer.destroy();
+});

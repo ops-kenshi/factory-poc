@@ -91,3 +91,15 @@ export function askSecret(question: string): Promise<string> {
     stdin.on("data", onData);
   });
 }
+
+// A one-line question with a default, like bun init's: `Command name (factory) `. Enter keeps the default.
+export async function ask(question: string, fallback: string): Promise<string> {
+  const { createInterface } = await import("node:readline/promises");
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    const answer = (await rl.question(`${BOLD(question)} ${DIM(`(${fallback})`)} `)).trim();
+    return answer || fallback;
+  } finally {
+    rl.close();
+  }
+}

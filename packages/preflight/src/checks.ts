@@ -1,9 +1,10 @@
 // What factory needs on this machine, as a list of checks for `just preflight`.
 // Requirements are installed by preflight.sh; this only reports them. Credentials can be fixed by answering its questions.
 // Add new checks to CHECKS.
-import { cleanToken, connect, readToken, TokenError, type TokenSource, storeToken } from "@factory/clickup";
-import { DEFAULT_PORT, homeDir, loadConfig, paths, writeConfigFile } from "@factory/daemon";
-import { existsSync } from "node:fs";
+import { cleanToken, connect, readToken, TokenError, storeToken } from "@factory/clickup";
+import { configPath, DEFAULT_PORT, homeDir, loadConfig, type TokenSource, writeConfigFile } from "@factory/core";
+import { existsSync, mkdirSync } from "node:fs";
+import { aliasStatus, binDir, PATH_HINT } from "./alias.ts";
 
 export type Status = "ok" | "fixed" | "fail";
 
@@ -14,8 +15,12 @@ export interface Outcome {
   hint?: string;
 }
 
-// How preflight can fix a check: run an interactive command in the terminal, or ask for the ClickUp token.
-export type Fix = { kind: "run"; label: string; argv: string[] } | { kind: "clickup-token"; label: string };
+// How preflight can fix a check: run an interactive command in the terminal, ask for the ClickUp token, or ask
+// for the command's name.
+export type Fix =
+  | { kind: "run"; label: string; argv: string[] }
+  | { kind: "clickup-token"; label: string }
+  | { kind: "alias"; label: string };
 
 export interface Check {
   id: string;
@@ -65,7 +70,7 @@ export async function saveClickUpToken(raw: string): Promise<Outcome> {
   if (!token) throw new Error("No token given");
   const teams = await connect(token).hierarchy.teams();
   await storeToken(token);
-  writeConfigFile(homeDir(), { tokenSource: "factory-keychain" });
+  writeConfigFile({ tokenSource: "factory-keychain" });
   return fixed(`stored in ${SOURCE_NAME["factory-keychain"]} · sees ${teams.length} workspace(s)`);
 }
 
@@ -91,22 +96,34 @@ export const CHECKS: Check[] = [
   tool("gh", "GitHub CLI", ["gh", "--version"]),
   tool("claude", "Claude Code", ["claude", "--version"]),
   {
-    id: "home",
+    id: "config",
     group: "requirements",
-    name: "factory home",
+    name: "config",
     run: async () => {
-      const home = homeDir();
-      const file = paths(home).config;
-      if (!existsSync(file)) {
-        writeConfigFile(home, { port: DEFAULT_PORT, tokenSource: "cards-keychain" });
-        return fixed(`created ${file}`);
-      }
+      const file = configPath();
+      mkdirSync(homeDir(), { recursive: true, mode: 0o700 });
       try {
+        // Also moves an old ~/.factory/config.json here.
         loadConfig();
-        return ok(home);
       } catch (err) {
-        return fail(`config.json: ${message(err)}`, `fix or delete ${file}`);
+        return fail(`${file}: ${message(err)}`, `fix or delete ${file}`);
       }
+      if (existsSync(file)) return ok(file);
+      writeConfigFile({ port: DEFAULT_PORT, tokenSource: "cards-keychain" });
+      return fixed(`created ${file}`);
+    },
+  },
+  {
+    id: "alias",
+    group: "requirements",
+    name: "command",
+    fix: { kind: "alias", label: "name and install the command" },
+    run: async () => {
+      const s = aliasStatus();
+      if (!s.installed) return fail(`no ${s.alias} command in ${binDir()} yet`, "preflight asks for its name");
+      if (!s.pointsHere) return fail(`${s.alias} runs another checkout (${s.target})`, "point it at this one");
+      if (!s.onPath) return fail(`${s.alias} is installed, but ${binDir()} isn't on your PATH`, PATH_HINT);
+      return ok(`${s.alias} → ${s.path}`);
     },
   },
   {

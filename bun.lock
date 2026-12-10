@@ -112,7 +112,7 @@
       "version": "0.1.0",
       "dependencies": {
         "@factory/clickup": "workspace:*",
-        "@factory/daemon": "workspace:*",
+        "@factory/core": "workspace:*",
       },
       "devDependencies": {
         "@types/bun": "latest",

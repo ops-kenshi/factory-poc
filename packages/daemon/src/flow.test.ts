@@ -32,6 +32,7 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
     const t = tasks.find((x) => x.id === tag[1])!;
     const name = decodeURIComponent(tag[2]!);
     t.tags = init?.method === "DELETE" ? t.tags.filter((x) => x.name !== name) : [...t.tags.filter((x) => x.name !== name), { name }];
+    t.date_updated = String(Number(t.date_updated) + 1);
     return Response.json({});
   }
   const comment = u.pathname.match(/\/task\/(\w+)\/comment$/);
@@ -39,6 +40,8 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
     const list = comments.get(comment[1]!) ?? [];
     if (init?.method === "POST") {
       comments.set(comment[1]!, [...list, JSON.parse(String(init.body)).comment_text]);
+      const t = tasks.find((x) => x.id === comment[1]);
+      if (t) t.date_updated = String(Number(t.date_updated) + 1);
       return Response.json({ id: `c${list.length}` });
     }
     return Response.json({ comments: list.map((text, i) => ({ id: `c${i}`, comment_text: text, date: "1" })) });
@@ -262,4 +265,22 @@ test("a run's end is on the jobs list as its summary, and a card's comments come
   expect(got).toHaveLength(1);
   expect(got[0]!.text).toStartWith("[factory]");
   expect((await api(`/projects/${p.id}/cards/nope/comments`)).status).toBe(404);
+});
+
+test("the needs-info tag and comment don't get the card grouped again on the next sync", async () => {
+  const p = await project();
+  answer(started[0]!, good);
+  daemon.tick();
+  await settle();
+  // The fake bumps b's date_updated as ClickUp does on a tag or comment.
+  expect(tasks.find((t) => t.id === "b")!.tags).toEqual([{ name: "needs more info" }]);
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  await settle();
+  expect(started).toHaveLength(1);
+  expect(comments.get("b")).toHaveLength(1);
+  // Someone edits the card: it's grouped again.
+  tasks = tasks.map((t) => (t.id === "b" ? { ...t, date_updated: String(Number(t.date_updated) + 1000) } : t));
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  await settle();
+  expect(started).toHaveLength(2);
 });

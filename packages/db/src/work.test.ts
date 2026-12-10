@@ -78,3 +78,17 @@ test("timers replace by key and come due in order", () => {
   db.timers.remove(db.timers.due(400)[0]!.id);
   expect(db.timers.due(1000).map((t) => t.key)).toEqual(["retry:2"]);
 });
+
+test("factory's own updates to a card keep its triage and aren't a change; someone else's after them are", () => {
+  db.cards.upsert(pid, task("b", "to do", 2));
+  db.cards.setTriage(pid, "b", "needs_human", "Which page?", 2);
+  // Factory tags and comments: ClickUp's date_updated moves to 5, and factory records it.
+  db.cards.touched(pid, "b", 5);
+  expect(db.cards.upsert(pid, { ...task("b", "to do", 5), tags: [{ name: "needs more info" }] } as ReturnType<typeof task>)).toBe("status");
+  expect(db.cards.get(pid, "b")!.triage).toBe("needs_human");
+  expect(db.cards.candidates(pid, ["to do"])).toEqual([]);
+  // Someone answers on the card.
+  expect(db.cards.upsert(pid, task("b", "to do", 9))).toBe("updated");
+  expect(db.cards.get(pid, "b")!.triage).toBeNull();
+  expect(db.cards.candidates(pid, ["to do"]).map((c) => c.id)).toEqual(["b"]);
+});

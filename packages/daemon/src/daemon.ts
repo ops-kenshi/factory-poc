@@ -7,6 +7,7 @@ import { ensureSecret } from "./auth.ts";
 import { createEventLog } from "./event-log.ts";
 import { createProjects } from "./projects.ts";
 import { createApi, listen } from "./server.ts";
+import { setupRoutes } from "./setup.ts";
 
 export interface DaemonDeps {
   // How to reach ClickUp. Default: read the token from config.tokenSource, held in memory only.
@@ -43,7 +44,15 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
   let stopping: (() => void) | null = null;
   const stopped = new Promise<void>((resolve) => (stopping = resolve));
 
-  const fetch = createApi({ secret, db, log, projects, startedAt, onStop: () => stop() });
+  const fetch = createApi({
+    secret,
+    db,
+    log,
+    projects,
+    startedAt,
+    onStop: () => stop(),
+    extra: (route) => setupRoutes(route, clickup),
+  });
   const server = deps.listen === false ? null : listen(config.port, fetch);
 
   function stop(): void {

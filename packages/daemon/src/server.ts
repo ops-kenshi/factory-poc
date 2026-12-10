@@ -28,11 +28,13 @@ export interface ApiOptions {
   projects: Projects;
   startedAt: number;
   onStop: () => void;
+  // Extra routes (the onboarding ones in setup.ts).
+  extra?: (route: RouteFn) => void;
 }
 
 export type Handler = (req: Request, server?: Server<undefined>) => Promise<Response>;
 
-class HttpError extends Error {
+export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -41,12 +43,13 @@ class HttpError extends Error {
   }
 }
 
-type Ctx = { req: Request; url: URL; params: Record<string, string>; server?: Server<undefined> };
+export type Ctx = { req: Request; url: URL; params: Record<string, string>; server?: Server<undefined> };
 type Route = { method: string; parts: string[]; open?: boolean; fn: (c: Ctx) => Response | Promise<Response> };
+export type RouteFn = (method: string, pattern: string, fn: Route["fn"]) => void;
 
-const json = (body: unknown, status = 200) => Response.json(body, { status });
+export const json = (body: unknown, status = 200) => Response.json(body, { status });
 
-async function body(req: Request): Promise<Record<string, unknown>> {
+export async function body(req: Request): Promise<Record<string, unknown>> {
   try {
     const b = await req.json();
     if (typeof b === "object" && b !== null && !Array.isArray(b)) return b as Record<string, unknown>;
@@ -187,6 +190,8 @@ export function createApi(o: ApiOptions): Handler {
       headers: { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" },
     });
   });
+
+  o.extra?.((method, pattern, fn) => route(method, pattern, fn));
 
   route("POST", "/daemon/stop", () => {
     setTimeout(o.onStop, 10);

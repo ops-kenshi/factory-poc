@@ -120,7 +120,8 @@ function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prom
     dir: run.dir,
     cwd,
     title: `WO-${w.number} ${stage} (attempt ${run.attempt})`,
-    session: sessionName(`fc-${projectName}-wo-${w.number}-${stage}-${run.attempt}`),
+    // The run's own id in the name: a retry after "r" starts again at attempt 1, while the last session may still be open.
+    session: sessionName(`fc-${projectName}-wo-${w.number}-${stage}-${run.id.slice(-6)}`),
     prompt,
     systemPrompt: readFileSync(join(PROMPTS, `${stage}.md`), "utf8"),
     claude: {

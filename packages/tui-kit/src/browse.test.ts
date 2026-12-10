@@ -232,3 +232,19 @@ test("pick's detail box follows the cursor under the list; with filter off, / do
   expect(await frame()).not.toContain("Statuses box");
   t.renderer.destroy();
 });
+
+test("a panel draws textRules rows as separators joined to its border", async () => {
+  const { Panel } = await import("./panel.ts");
+  const { TextRenderable } = await import("@opentui/core");
+  const t = await createTestRenderer({ width: 30, height: 8 });
+  const p = new Panel(t.renderer, { name: "Card", key: "0", box: { width: 30, height: 8 } });
+  const text = new TextRenderable(t.renderer, { content: "one\n\ntwo", paddingX: 1 });
+  p.add(text);
+  t.renderer.root.add(p.node);
+  p.textRules = { of: text, rows: [1] };
+  await t.renderOnce();
+  const lines = t.captureCharFrame().split("\n");
+  expect(lines[2]).toBe(`├${"─".repeat(28)}┤`);
+  expect(lines[1]).toContain("one");
+  t.renderer.destroy();
+});

@@ -52,6 +52,13 @@ export const settingsSchema = z.strictObject({
       complete: status,
     })
     .prefault({}),
+  // Cards factory takes in from: a card in any of these is grouped, and once it's in a work factory moves it to
+  // "ready for ai". Cards someone moves to "ready for ai" by hand are grouped too.
+  triage: z
+    .object({
+      statuses: z.array(z.string()).default([]),
+    })
+    .prefault({}),
   sync: z
     .object({
       intervalMinutes: z.number().positive().default(5),

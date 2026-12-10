@@ -25,3 +25,14 @@ export function guessStatuses(statuses: string[]): Record<Step, string | null> {
   }
   return guess;
 }
+
+// The statuses whose cards work creation looks at: the triage ones, then "ready for ai" (none until it's set).
+export function intakeStatuses(s: { statuses: Record<Step, string | null>; triage: { statuses: string[] } }): string[] {
+  const ready = s.statuses["ready for ai"];
+  if (!ready) return [];
+  const all = [...s.triage.statuses, ready];
+  return all.filter((x, i) => all.findIndex((y) => y.toLowerCase() === x.toLowerCase()) === i);
+}
+
+// Whether `status` is one of the triage statuses.
+export const isTriage = (s: { triage: { statuses: string[] } }, status: string) => s.triage.statuses.some((t) => t.toLowerCase() === status.toLowerCase());

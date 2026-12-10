@@ -5,6 +5,8 @@
 import {
   type Card,
   type FactoryEvent,
+  intakeStatuses,
+  isTriage,
   type Job,
   type NewEvent,
   type Settings,
@@ -49,6 +51,8 @@ export interface Snapshot {
   openJobs(projectId: string, type: string): Job[];
   job(id: string): Job | null;
   inLiveWork(projectId: string, cardId: string): boolean;
+  // A card's status as last synced.
+  cardStatus(projectId: string, cardId: string): string | null;
   work(id: string): Work | null;
 }
 
@@ -141,6 +145,24 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const v = validateWorkCreation(p.output, p.cards.map((c) => c.id));
       if (!v.ok) return [];
       return [{ kind: "createWorks", projectId: e.projectId, runId: e.runId, output: v.value, cards: p.cards }];
+    }
+
+    // A new work's cards that came from triage move to "ready for ai".
+    case "work.created": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      const settings = w ? snap.settings(w.projectId) : null;
+      if (!w || !settings?.statuses["ready for ai"]) return [];
+      const fromTriage = w.cards.some((c) => {
+        const status = snap.cardStatus(w.projectId, c.cardId);
+        return status !== null && isTriage(settings, status);
+      });
+      if (!fromTriage) return [];
+      return [
+        {
+          kind: "enqueue",
+          job: { projectId: w.projectId, type: "tracker.move", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.move:${w.id}:ready for ai`, payload: { to: "ready for ai" }, createdByEvent: e.seq },
+        },
+      ];
     }
 
     case "work.go_requested": {
@@ -238,13 +260,11 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
 export function dbSnapshot(db: Db): Snapshot {
   return {
     settings: (id) => (db.projects.get(id) ? db.settings.get(id) : null),
-    candidates: (id, o) => {
-      const status = db.settings.get(id).statuses["ready for ai"];
-      return status ? db.cards.candidates(id, status, o) : [];
-    },
+    candidates: (id, o) => db.cards.candidates(id, intakeStatuses(db.settings.get(id)), o),
     openJobs: (id, type) => db.jobs.open(id, type),
     job: (id) => db.jobs.get(id),
     inLiveWork: (projectId, cardId) => db.cards.get(projectId, cardId)?.workNumber != null,
+    cardStatus: (projectId, cardId) => db.cards.get(projectId, cardId)?.status ?? null,
     work: (id) => db.works.get(id),
   };
 }

@@ -1,7 +1,7 @@
 // The work-creation job: Claude groups a project's ready-for-ai cards into works (structured output, no tools), and
 // the result is checked against the cards it was given before the dispatcher writes any work.
 import { sessionName, type AgentSpec } from "@factory/agent";
-import { type Job, type Run, validateWorkCreation, workCreationJsonSchema } from "@factory/core";
+import { intakeStatuses, type Job, type Run, validateWorkCreation, workCreationJsonSchema } from "@factory/core";
 import type { Db } from "@factory/db";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -18,11 +18,10 @@ export function workCreationHandler(db: Db): JobHandler {
       const project = db.projects.get(job.projectId);
       if (!project) throw new Error("The project is gone");
       const settings = db.settings.get(project.id);
-      const ready = settings.statuses["ready for ai"];
-      if (!ready) throw new Error("No status is set for “ready for ai”");
+      if (!settings.statuses["ready for ai"]) throw new Error("No status is set for “ready for ai”");
       // The cards as they are now, of those the job was queued for that are still waiting for a work.
       const wanted = new Set(((job.payload.cards ?? []) as CardRef[]).map((c) => c.id));
-      const cards = db.cards.candidates(project.id, ready, { includeTriaged: true }).filter((c) => wanted.has(c.id));
+      const cards = db.cards.candidates(project.id, intakeStatuses(settings), { includeTriaged: true }).filter((c) => wanted.has(c.id));
       if (!cards.length) return null;
 
       const refs: CardRef[] = cards.map((c) => ({ id: c.id, dateUpdated: c.dateUpdated }));

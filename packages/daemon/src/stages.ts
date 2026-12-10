@@ -3,7 +3,7 @@
 // itself, undoing any commit Claude made, never committing the files copied in, and runs the test command as the gate.
 import { type AgentSpec, sessionName } from "@factory/agent";
 import type { ClickUp } from "@factory/clickup";
-import type { Job, Run, Settings, Work } from "@factory/core";
+import { isTriage, type Job, type Run, type Settings, type Work } from "@factory/core";
 import type { Db } from "@factory/db";
 import {
   addWorktree,
@@ -179,9 +179,17 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         const step = String(job.payload.to ?? "ai working") as keyof Settings["statuses"];
         const status = settings.statuses[step];
         if (!status) return { ok: false, error: `No status is set for “${step}” (settings)` };
+        // Into "ready for ai", only the cards still in triage: one someone moved on meanwhile stays where it is.
+        const cards =
+          step === "ready for ai"
+            ? work.cards.filter((wc) => {
+                const now = ctx.db.cards.get(work.projectId, wc.cardId)?.status;
+                return now !== undefined && isTriage(settings, now);
+              })
+            : work.cards;
         const api = (await ctx.clickup()).api;
-        for (const wc of work.cards) await api.setStatus(wc.cardId, status);
-        return { ok: true, summary: { cards: work.cards.length, status } };
+        for (const wc of cards) await api.setStatus(wc.cardId, status);
+        return { ok: true, summary: { cards: cards.length, status } };
       },
     },
 

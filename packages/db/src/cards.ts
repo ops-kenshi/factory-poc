@@ -119,15 +119,17 @@ export function cardsRepo(sqlite: Database) {
       return r ? JSON.parse(r.raw_json) : null;
     },
 
-    // Cards work creation should look at: in `status`, not gone, in no live work, and not triaged as they are now.
-    // `includeTriaged`: also cards already ignored or waiting on a human (a requested regroup).
-    candidates(projectId: string, status: string, o: { includeTriaged?: boolean } = {}): Card[] {
+    // Cards work creation should look at: in one of `statuses`, not gone, in no live work, and not triaged as they
+    // are now. `includeTriaged`: also cards already ignored or waiting on a human (a requested regroup).
+    candidates(projectId: string, statuses: string[], o: { includeTriaged?: boolean } = {}): Card[] {
+      if (!statuses.length) return [];
+      const marks = statuses.map(() => "?").join(", ");
       return sqlite
-        .query<Row, [string, string, number]>(
-          `SELECT * FROM (SELECT ${columns}, triage_at AS t_at FROM cards WHERE project_id = ? AND status = ? COLLATE NOCASE AND gone_at IS NULL)
+        .query<Row, (string | number)[]>(
+          `SELECT * FROM (SELECT ${columns}, triage_at AS t_at FROM cards WHERE project_id = ? AND status COLLATE NOCASE IN (${marks}) AND gone_at IS NULL)
            WHERE work_number IS NULL AND (? OR t_at IS NULL OR t_at != date_updated) ORDER BY date_updated`,
         )
-        .all(projectId, status, o.includeTriaged ? 1 : 0)
+        .all(projectId, ...statuses, o.includeTriaged ? 1 : 0)
         .map(toCard);
     },
 

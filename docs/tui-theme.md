@@ -156,6 +156,7 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
   - ` · current`: dim, after what's current where the cursor isn't on it.
   - `❯`: the default.
 - **Screen keys are off while a popup is up**, apart from quit.
+- **Folder browser** (`Modals.browse`), like yazi: one popup nearly as wide as the screen with three columns, the parent folder (the one you're in bold), the folder you're in (`▶` on the cursor, `./` first for picking the folder itself, repos marked dim `git`), and a preview of the folder under the cursor (its folders, its files dim, `git repo · <branch>` in green). The folder you're in is dim at the right end of the title row. Keys: `j/k` move, `l` in, `h` up (the cursor lands on the folder you came from), `enter` pick, `/` filter, `.` dot folders, `~` home, `t` type a path.
 
   ```
   ▕ Listen on which address?          ▏
@@ -191,7 +192,8 @@ The kit is `packages/tui-kit`:
 - `log.ts`: `OutputLog`;
 - `bar.ts`: the bottom bar;
 - `popup.ts`: the popup box;
-- `modals.ts`: popups that ask and resolve with the answer (pick list, text field, confirm, message, busy), one at a time;
+- `modals.ts`: popups that ask and resolve with the answer (pick list, text field, confirm, message, busy, folder browser), one at a time;
+- `browse.ts`: what the folder browser lists (folders first, repos and their branch);
 - `text.ts`: pills, marks, the time column and `plain()` for untrusted text.
 
 | Rule | main screen | onboarding | settings |

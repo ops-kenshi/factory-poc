@@ -1,2 +1,3 @@
-// The local daemon: HTTP + SSE API, event log, dispatcher, scheduler, runner, job handlers.
-export {};
+// The factory daemon: config, HTTP API + SSE, event log, ClickUp intake.
+export * from "./config.ts";
+export * from "./daemon.ts";

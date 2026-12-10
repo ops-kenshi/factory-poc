@@ -6,7 +6,7 @@
 //   bun packages/clickup/src/cli.ts statuses <folder> [--lists a,b]   (plus a first guess per step)
 //   bun packages/clickup/src/cli.ts sync <folder> [--lists a,b] [--statuses "a,b"] [--since <ms>] [--markdown]
 //
-// --token-source cards-keychain (default) | factory-keychain | env (FACTORY_CLICKUP_TOKEN)
+// --token-source cards-keychain (default) | factory-keychain
 import { guessStatuses, STEPS } from "@factory/core";
 import { connect, readToken, TOKEN_SOURCES, type TokenSource, taskMarkdown } from "./index.ts";
 

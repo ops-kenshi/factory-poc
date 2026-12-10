@@ -1,12 +1,11 @@
-// Where the ClickUp token comes from. v0 reads cards' keychain entry; a setting can switch to factory's own entry
-// (e.g. for a bot account later) or to an env var. The token is never written to the db, logs or Claude's env.
+// Where the ClickUp token comes from: always the macOS keychain. v0 reads cards' entry; config can switch to factory's
+// own entry (e.g. for a bot account later), which `just preflight` can fill. The token is never written to the db,
+// logs or Claude's environment.
 
-export const TOKEN_SOURCES = ["cards-keychain", "factory-keychain", "env"] as const;
+export const TOKEN_SOURCES = ["cards-keychain", "factory-keychain"] as const;
 export type TokenSource = (typeof TOKEN_SOURCES)[number];
 
-export const TOKEN_ENV = "FACTORY_CLICKUP_TOKEN";
-
-const KEYCHAIN: Record<Exclude<TokenSource, "env">, { service: string; account: string }> = {
+const KEYCHAIN: Record<TokenSource, { service: string; account: string }> = {
   "cards-keychain": { service: "cards", account: "clickup" },
   "factory-keychain": { service: "factory", account: "clickup" },
 };
@@ -26,11 +25,6 @@ async function security(args: string[], input?: string): Promise<{ code: number;
 }
 
 export async function readToken(source: TokenSource): Promise<string> {
-  if (source === "env") {
-    const token = process.env[TOKEN_ENV]?.trim();
-    if (!token) throw new TokenError(`${TOKEN_ENV} is not set`);
-    return token;
-  }
   const { service, account } = KEYCHAIN[source];
   const r = await security(["find-generic-password", "-s", service, "-a", account, "-w"]);
   const token = r.out.trim();

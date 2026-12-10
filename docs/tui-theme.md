@@ -191,18 +191,21 @@ The kit is `packages/tui-kit`:
 - `log.ts`: `OutputLog`;
 - `bar.ts`: the bottom bar;
 - `popup.ts`: the popup box;
+- `modals.ts`: popups that ask and resolve with the answer (pick list, text field, confirm, message, busy), one at a time;
 - `text.ts`: pills, marks, the time column and `plain()` for untrusted text.
 
 | Rule | main screen | onboarding | settings |
 |---|---|---|---|
-| Palette module | -- | -- | -- |
-| Titles left, tabs right on the border | -- | -- | -- |
-| Scrollbar in the border | -- | -- | -- |
-| Quiet cursor | -- | -- | -- |
-| Focused section grows | -- | n/a | n/a |
-| Lazygit keys | -- | -- | -- |
-| Bottom bar | -- | -- | -- |
-| List rows (time, mark) | -- | n/a | n/a |
-| Detail header with a pill | -- | n/a | n/a |
-| Popup box, `▶` cursor | -- | -- | -- |
-| Search (`/` filter, highlighted matches) | -- | -- | -- |
+| Palette module | ✓ | ✓ | ✓ |
+| Titles left, tabs right on the border | ✓ | n/a | n/a |
+| Scrollbar in the border | ✓ | n/a | n/a |
+| Quiet cursor | ✓ | n/a | n/a |
+| Focused section grows | ✓ | n/a | n/a |
+| Lazygit keys | ✓ | ✓ (j/k, enter, esc) | ✓ (j/k, enter, esc) |
+| Bottom bar | ✓ | (the main screen's) | (the main screen's) |
+| List rows (time, mark) | ✓ | n/a | n/a |
+| Detail header with a pill | ✓ | n/a | n/a |
+| Popup box, `▶` cursor | ✓ | ✓ | ✓ |
+| Search (`/` filter, highlighted matches) | -- | `/` filters pick lists; no highlight yet | `/` filters pick lists; no highlight yet |
+
+Onboarding and settings are popups over the main screen (`tui-kit/src/modals.ts`: pick lists, text fields, confirmations, a busy spinner), so they have no panels of their own.

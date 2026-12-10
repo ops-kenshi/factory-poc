@@ -31,8 +31,19 @@ export function daemonClient(config: Pick<MachineConfig, "home" | "port">) {
     return data;
   }
 
+  // Bytes (an image), not JSON.
+  async function bytes(path: string, timeoutMs = 30_000): Promise<Uint8Array> {
+    const res = await fetch(`${url}${path}`, { headers: { authorization: `Bearer ${secret()}` }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { error?: string };
+      throw new DaemonError(res.status, data.error ?? `GET ${path}: ${res.status}`);
+    }
+    return new Uint8Array(await res.arrayBuffer());
+  }
+
   return {
     url,
+    bytes,
     // The daemon's health, or null when nothing answers on the port.
     async health(timeoutMs = 1000): Promise<Health | null> {
       try {

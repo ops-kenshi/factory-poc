@@ -32,7 +32,12 @@ import {
 } from "@factory/core";
 import {
   Bar,
+  cellSize,
+  decodeImage,
   dimSeg,
+  fitImage,
+  type ImageSlot,
+  ImageSlots,
   keys,
   markSeg,
   Modals,
@@ -50,7 +55,7 @@ import {
   timeCell,
   wrapSegs,
 } from "@factory/tui-kit";
-import { BoxRenderable, type CliRenderer, type KeyEvent, TextRenderable } from "@opentui/core";
+import { BoxRenderable, type CliRenderer, type KeyEvent, type NativeImage, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
 import { onboard } from "./onboarding.ts";
 import { editSettings } from "./settings-page.ts";
@@ -74,6 +79,12 @@ function factoryLine(l: string): Seg[] {
 
 // Marks a row the detail panel draws a separator on (Panel.textRules).
 const RULE = "\u0000rule";
+// Marks a row a picture is drawn over: `${PICTURE}<slot>` (setDetails).
+const PICTURE = "\u0000picture:";
+// Rows setDetails leaves as they are (not wrapped): a rule or a picture's.
+const marker = (l: Seg[]) => l[0]?.text.startsWith("\u0000") ?? false;
+// Pictures kept decoded at most (the oldest go first, never the open card's).
+const PICTURES_KEPT = 40;
 
 // ---------- jobs ----------
 
@@ -238,6 +249,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   detailP.add(header);
   detailP.add(detailP.rule());
   detailP.add(details);
+  // Comments' pictures, over the rows renderComments leaves for them.
+  const slots = new ImageSlots(renderer, detailP.node);
 
   body.add(left);
   body.add(detailP.node);
@@ -275,6 +288,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const comments = new Map<string, { at: number; list: CardComment[] } | { at: number; error: string }>();
   const loadingComments = new Set<string>();
   let commentTimer: ReturnType<typeof setTimeout> | null = null;
+  // Comments' pictures, by `${card}:${key}`: decoded, or why not (downloaded through the daemon).
+  const pictures = new Map<string, { image: NativeImage } | { error: string } | "loading">();
+  // The pictures the comments being drawn place (slot id → image and size), for setDetails.
+  let placing = new Map<string, { image: NativeImage; columns: number; rows: number }>();
   // Where the detail panel's text is scrolled to (J/K, or j/k in it): its first row, or null for where it starts by
   // itself (the top; the end for a log, which follows new output).
   let detailScroll: number | null = null;
@@ -552,6 +569,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       { text: plain(card.customId ? `${card.customId} ${card.name}` : card.name), bold: true },
       dimSeg(got && "list" in got && got.list.length ? `  ${got.list.length} comment${got.list.length === 1 ? "" : "s"} · newest first` : ""),
     ]);
+    const placed = new Map<string, { image: NativeImage; columns: number; rows: number }>();
     let rows: Seg[][];
     if (!got) rows = [[dimSeg("Loading comments…")]];
     else if ("error" in got) rows = [[{ text: plain(`Comments unavailable: ${got.error}`), fg: theme.failure }]];
@@ -567,17 +585,36 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         rows.push([{ text: name, bold: true }, { text: " ".repeat(gap) }, dimSeg(when)]);
         const own = c.text.startsWith(FACTORY_MARK);
         for (const l of plain(c.text).trim().split("\n")) rows.push(...wrapSegs(own ? factoryLine(l) : [{ text: l }], w));
+        // Its pictures, as cards shows them: the name, then the picture centred, at its own size within the room
+        // there is (no taller than the panel less the comment's name line and this one).
+        c.images.forEach((m, n) => {
+          rows.push([dimSeg("[image] "), { text: plain(m.name) }]);
+          if (!m.key) return;
+          const got = pictures.get(`${card.id}:${m.key}`);
+          if (got === undefined || got === "loading") {
+            ensurePicture(card, m.key);
+            rows.push([dimSeg("loading…")]);
+          } else if ("error" in got) rows.push([dimSeg(plain(`couldn't show it: ${got.error}`))]);
+          else {
+            const size = fitImage({ pixels: got.image, cell: cellSize(renderer), widest: w, tallest: Math.max(3, (details.height || 20) - 2) });
+            const slot = `${c.id}:${n}`;
+            placed.set(slot, { image: got.image, ...size });
+            for (let r = 0; r < size.rows; r++) rows.push([{ text: `${PICTURE}${slot}` }]);
+          }
+        });
       });
       rows.push([], [dimSeg("end of thread")]);
     }
+    placing = placed;
     setDetails(rows);
+    placing = new Map();
   };
 
   // The detail panel's text, wrapped to rows and scrolled (detailScroll). RULE rows become separators joined to the
   // border. `tail`: a log, shown from its end while it isn't scrolled.
   const setDetails = (lines: Seg[][], o: { tail?: boolean } = {}) => {
     const w = Math.max(10, (details.width || 60) - 2);
-    const rows = lines.flatMap((l): Seg[][] => (l[0]?.text === RULE || !l.length ? [l] : wrapSegs(l, w)));
+    const rows = lines.flatMap((l): Seg[][] => (marker(l) || !l.length ? [l] : wrapSegs(l, w)));
     const height = Math.max(1, details.height || 20);
     detailMax = Math.max(0, rows.length - height);
     // A log scrolled back to its end follows it again.
@@ -586,7 +623,70 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     const shown = rows.slice(detailFirst, detailFirst + height);
     const rules = shown.flatMap((r, n) => (r[0]?.text === RULE ? [n] : []));
     detailP.textRules = rules.length ? { of: details, rows: rules } : null;
-    details.content = styled(...shown.map((r) => (r[0]?.text === RULE ? [] : r)));
+    details.content = styled(...shown.map((r) => (marker(r) ? [] : r)));
+    placePictures(rows, w);
+  };
+
+  // The pictures whose rows are in view, over those rows: centred, cut to the rows shown when one is scrolled partly
+  // out. Positions are in the detail box, inside its border.
+  const placePictures = (rows: Seg[][], w: number) => {
+    const at = new Map<string, { first: number; from: number; to: number }>();
+    const height = Math.max(1, details.height || 20);
+    // Each picture's rows: where its first one is in the whole text, and which of them are in view.
+    rows.forEach((r, i) => {
+      const t = r[0]?.text;
+      if (!t?.startsWith(PICTURE)) return;
+      const id = t.slice(PICTURE.length);
+      const a = at.get(id) ?? { first: i, from: -1, to: -1 };
+      if (i >= detailFirst && i < detailFirst + height) {
+        if (a.from < 0) a.from = i - a.first;
+        a.to = i - a.first + 1;
+      }
+      at.set(id, a);
+    });
+    const box = detailP.node;
+    const top0 = details.y - box.y - 1;
+    const left0 = details.x - box.x - 1 + 1;
+    const list: ImageSlot[] = [];
+    for (const [id, a] of at) {
+      const p = placing.get(id);
+      if (!p || a.from < 0) continue;
+      list.push({
+        id,
+        image: p.image,
+        left: left0 + Math.max(0, Math.floor((w - p.columns) / 2)),
+        top: top0 + a.first + a.from - detailFirst,
+        width: p.columns,
+        rows: p.rows,
+        from: a.from,
+        to: a.to,
+      });
+    }
+    slots.place(list);
+  };
+
+  // Downloads a comment's picture (through the daemon) and decodes it.
+  const ensurePicture = (card: Card, key: string) => {
+    const id = `${card.id}:${key}`;
+    if (!project || pictures.has(id)) return;
+    pictures.set(id, "loading");
+    const projectId = project.id;
+    void (async () => {
+      try {
+        const bytes = await client.bytes(`/projects/${projectId}/cards/${card.id}/images/${encodeURIComponent(key)}`);
+        pictures.set(id, { image: decodeImage(bytes) });
+      } catch (err) {
+        pictures.set(id, { error: errText(err) });
+      }
+      // The oldest go, but never the open card's (they may be on screen).
+      for (const [k, v] of pictures) {
+        if (pictures.size <= PICTURES_KEPT) break;
+        if (k.startsWith(`${cards.selected?.id}:`) || v === "loading") continue;
+        if (typeof v === "object" && "image" in v) v.image.dispose();
+        pictures.delete(k);
+      }
+      if (detailOf === "card" && cards.selected?.id === card.id) renderDetail();
+    })();
   };
 
   const scrollDetail = (by: number) => {

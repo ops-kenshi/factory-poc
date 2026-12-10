@@ -42,3 +42,10 @@ test("rejects output that doesn't match the schema, and a work with no cards", (
   expect(validateWorkCreation("not json", []).ok).toBe(false);
   expect((workCreationJsonSchema() as { type: string }).type).toBe("object");
 });
+
+test("the JSON schema for claude has no $schema line (claude refuses draft 2020-12's)", () => {
+  const s = workCreationJsonSchema();
+  expect(s.$schema).toBeUndefined();
+  expect(Object.keys(s)).toEqual(["type", "properties", "required", "additionalProperties"]);
+  expect(JSON.stringify(s)).not.toContain("2020-12");
+});

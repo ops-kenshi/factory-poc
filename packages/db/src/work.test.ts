@@ -1,0 +1,77 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { type Db, openDb } from "./db.ts";
+
+let db: Db;
+let pid: string;
+const task = (id: string, status: string, updated: number) => ({ id, name: `Card ${id}`, url: `https://x/${id}`, list: { id: "L1" }, status: { status }, date_updated: String(updated) });
+const opts = { leaseMs: 60_000, dir: (id: string) => `/runs/${id}` };
+
+beforeEach(() => {
+  db = openDb(":memory:");
+  pid = db.projects.create({ name: "atlas", repoPath: "/repo" }).id;
+});
+afterEach(() => db.close());
+
+test("candidates leave out cards in a live work and cards triaged as they are", () => {
+  for (const [id, t] of [["a", 1], ["b", 2], ["c", 3]] as const) db.cards.upsert(pid, task(id, "Ready for AI", t));
+  db.cards.upsert(pid, task("d", "to do", 4));
+  db.works.create(pid, { title: "W", summary: "s", rationale: "", cards: [{ cardId: "a", part: null }], contextSnapshot: "" });
+  db.cards.setTriage(pid, "b", "needs_human", "Which page?", 2);
+  expect(db.cards.candidates(pid, "ready for ai").map((c) => c.id)).toEqual(["c"]);
+  expect(db.cards.candidates(pid, "ready for ai", { includeTriaged: true }).map((c) => c.id)).toEqual(["b", "c"]);
+  expect(db.cards.get(pid, "b")).toMatchObject({ triage: "needs_human", triageNote: "Which page?", workNumber: null });
+  expect(db.cards.get(pid, "a")!.workNumber).toBe(1);
+  // A change to the card ends its triage.
+  db.cards.upsert(pid, task("b", "ready for ai", 5));
+  expect(db.cards.get(pid, "b")!.triage).toBeNull();
+  expect(db.cards.candidates(pid, "ready for ai").map((c) => c.id)).toEqual(["c", "b"]);
+});
+
+test("works are numbered per project and keep their cards", () => {
+  const w1 = db.works.create(pid, { title: "One", summary: "s", rationale: "r", cards: [{ cardId: "a", part: null }], contextSnapshot: "a" });
+  const w2 = db.works.create(pid, { title: "Two", summary: "s", rationale: "r", cards: [{ cardId: "b", part: "UI" }, { cardId: "c", part: null }], contextSnapshot: "" });
+  expect([w1.number, w2.number]).toEqual([1, 2]);
+  expect(w2.cards).toEqual([{ cardId: "b", part: "UI" }, { cardId: "c", part: null }]);
+  expect(db.works.list(pid).map((w) => w.title)).toEqual(["Two", "One"]);
+  expect(db.works.markCardChanged(pid, "a")).toBe(1);
+  expect(db.works.get(w1.id)!.cardChanged).toBe(true);
+});
+
+test("jobs dedupe, claim into free slots, and release their lease when the run ends", () => {
+  const a = db.jobs.enqueue({ projectId: pid, type: "work-creation", maxAttempts: 2, dedupeKey: "k1" })!;
+  expect(db.jobs.enqueue({ projectId: pid, type: "work-creation", maxAttempts: 2, dedupeKey: "k1" })).toBeNull();
+  db.jobs.enqueue({ projectId: pid, type: "work-creation", maxAttempts: 2, dedupeKey: "k2" });
+
+  const first = db.jobs.claim("me", { agent: 1, shell: 2 }, opts)!;
+  expect(first.job).toMatchObject({ id: a.id, state: "leased", attempts: 1 });
+  expect(first.run).toMatchObject({ attempt: 1, outcome: "running", dir: `/runs/${first.run.id}` });
+  // The one AI slot is taken.
+  expect(db.jobs.claim("me", { agent: 1, shell: 2 }, opts)).toBeNull();
+  expect(db.jobs.lease(a.id)!.holder).toBe("me");
+
+  db.jobs.finishRun(first.run.id, { outcome: "succeeded", exitCode: 0, costUsd: 0.01, tokens: { output: 5 } });
+  expect(db.jobs.lease(a.id)).toBeNull();
+  expect(db.jobs.getRun(first.run.id)).toMatchObject({ outcome: "succeeded", costUsd: 0.01, tokens: { output: 5 } });
+  db.jobs.setState(a.id, "succeeded");
+  expect(db.jobs.claim("me", { agent: 1, shell: 2 }, opts)!.job.dedupeKey).toBe("k2");
+});
+
+test("a job not yet due waits, and expired leases are listed", () => {
+  const j = db.jobs.enqueue({ projectId: pid, type: "work-creation", maxAttempts: 2, dedupeKey: "k" })!;
+  db.jobs.setState(j.id, "queued", { notBefore: Date.now() + 60_000 });
+  expect(db.jobs.claim("me", { agent: 1, shell: 1 }, opts)).toBeNull();
+  db.jobs.setState(j.id, "queued", { notBefore: 0 });
+  const c = db.jobs.claim("me", { agent: 1, shell: 1 }, { ...opts, now: 1000, leaseMs: 10 })!;
+  expect(db.jobs.expiredLeases(2000).map((l) => l.runId)).toEqual([c.run.id]);
+  db.jobs.heartbeat(c.run.id, 60_000, 2000);
+  expect(db.jobs.expiredLeases(2000)).toEqual([]);
+});
+
+test("timers replace by key and come due in order", () => {
+  db.timers.set({ kind: "retry", key: "retry:1", fireAt: 500, payload: { jobId: "1" } });
+  db.timers.set({ kind: "retry", key: "retry:1", fireAt: 300, payload: { jobId: "1" } });
+  db.timers.set({ kind: "retry", key: "retry:2", fireAt: 900, payload: {} });
+  expect(db.timers.due(400).map((t) => [t.key, t.fireAt])).toEqual([["retry:1", 300]]);
+  db.timers.remove(db.timers.due(400)[0]!.id);
+  expect(db.timers.due(1000).map((t) => t.key)).toEqual(["retry:2"]);
+});

@@ -265,7 +265,11 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const comments = new Map<string, { at: number; list: CardComment[] } | { at: number; error: string }>();
   const loadingComments = new Set<string>();
   let commentTimer: ReturnType<typeof setTimeout> | null = null;
-  let commentScroll = 0;
+  // Where the detail panel's text is scrolled to (J/K, or j/k in it): its first row, or null for where it starts by
+  // itself (the top; the end for a log, which follows new output).
+  let detailScroll: number | null = null;
+  let detailFirst = 0;
+  let detailMax = 0;
   const follow = new AbortController();
 
   // The statuses grouping takes cards from: the triage ones and "ready for ai".
@@ -385,11 +389,9 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     const claude = j.runs.some((r) => r.tmuxSession);
     if (detailP.tab === 1) {
       header.content = styled([{ text: plain(jobTitle(j)), bold: true }, dimSeg(`  ${run ? `attempt ${run.attempt} · ${run.outcome}` : "no runs yet"}`)]);
-      const rows = Math.max(1, details.height || 20);
-      details.content = styled(
-        ...(jobLog.length
-          ? jobLog.slice(-rows).map((l) => [{ text: plain(l) }])
-          : [[dimSeg(claude ? "No output yet." : "This job runs in the daemon: it has no Claude output.")]]),
+      setDetails(
+        jobLog.length ? jobLog.map((l) => [{ text: plain(l) }]) : [[dimSeg(claude ? "No output yet." : "This job runs in the daemon: it has no Claude output.")]],
+        { tail: true },
       );
       return;
     }
@@ -423,7 +425,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     lines.push([]);
     if (claude) lines.push([dimSeg("l, then ] for its Log. a attaches to its tmux session while it runs, and for 10 minutes after it ends.")]);
     if (j.state === "failed") lines.push([dimSeg("r runs it again.")]);
-    details.content = styled(...lines);
+    setDetails(lines);
   };
 
   const lastRun = () => {
@@ -439,11 +441,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     }
     if (detailP.tab === 1 || detailP.tab === 2) {
       header.content = styled([{ text: plain(`WO-${w.number} ${w.title}`), bold: true }, dimSeg(detailP.tab === 1 ? `  ${lastRun() ? `${lastRun()!.type} · attempt ${lastRun()!.attempt}` : "no runs yet"}` : "  plan")]);
-      const rows = Math.max(1, details.height || 20);
-      details.content =
-        detailP.tab === 1
-          ? styled(...(logLines.length ? logLines.slice(-rows).map((l) => [{ text: plain(l) }]) : [[dimSeg("No output yet. a attaches to the running stage.")]]))
-          : styled(...(planText ? planText.split("\n").map((l) => [{ text: plain(l) }]) : [[dimSeg("No plan yet: Planning writes it.")]]));
+      if (detailP.tab === 1) setDetails(logLines.length ? logLines.map((l) => [{ text: plain(l) }]) : [[dimSeg("No output yet. a attaches to the running stage.")]], { tail: true });
+      else setDetails(planText ? planText.split("\n").map((l) => [{ text: plain(l) }]) : [[dimSeg("No plan yet: Planning writes it.")]]);
       return;
     }
     header.content = styled([
@@ -478,7 +477,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     if (w.status === "pending") lines.push([], [dimSeg("g starts it: cards to “ai working”, a worktree, Planning → Development → Testing, then a pushed branch and a PR.")]);
     else if (w.status === "active") lines.push([], [dimSeg("a attaches to the running stage (q, esc or ctrl-c come back). x cancels.")]);
     else if (w.status === "waiting") lines.push([], [dimSeg("r retries the failed step. x cancels.")]);
-    details.content = styled(...lines);
+    setDetails(lines);
   };
 
   const renderDetail = () => {
@@ -499,11 +498,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     if (card && detailP.tab === 1) return renderComments(card);
     if (!card) {
       header.content = styled([dimSeg(project ? "No card selected." : "No project yet.")]);
-      details.content = styled(
-        project
-          ? [dimSeg("Cards come from the ClickUp folder in settings (,). s syncs now.")]
-          : [dimSeg("Onboarding adds one. p opens the project list.")],
-      );
+      setDetails([project ? [dimSeg("Cards come from the ClickUp folder in settings (,). s syncs now.")] : [dimSeg("Onboarding adds one. p opens the project list.")]]);
       return;
     }
     const step = stepOf(settings, card.status);
@@ -515,7 +510,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     ];
     header.content = styled(head);
     const row = (k: string, v: string): Seg[] => [dimSeg(k.padEnd(12)), { text: plain(v) }];
-    details.content = styled(
+    setDetails([
       row("Status", card.status),
       row("Step", step ?? "none of factory's steps"),
       row("Code", card.customId ?? "—"),
@@ -529,11 +524,11 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         : []),
       [],
       [dimSeg(card.triage === "needs_human" ? "Answer on the card in ClickUp; its next change is grouped again. o opens it." : "o opens it in the browser.")],
-    );
+    ]);
   };
 
-  // Like cards' thread: who wrote it (bold) on the left, when (dim) on the right, the text under it, a dim rule
-  // between two. Pre-wrapped, so j/k can scroll it by rows.
+  // Like cards' thread: who wrote it (bold) on the left, when (dim) on the right, the text under it, a rule between
+  // two (joined to the border).
   const renderComments = (card: Card) => {
     const got = comments.get(card.id);
     const w = Math.max(20, (details.width || 60) - 2);
@@ -558,11 +553,28 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       });
       rows.push([], [dimSeg("end of thread")]);
     }
+    setDetails(rows);
+  };
+
+  // The detail panel's text, wrapped to rows and scrolled (detailScroll). RULE rows become separators joined to the
+  // border. `tail`: a log, shown from its end while it isn't scrolled.
+  const setDetails = (lines: Seg[][], o: { tail?: boolean } = {}) => {
+    const w = Math.max(10, (details.width || 60) - 2);
+    const rows = lines.flatMap((l): Seg[][] => (l[0]?.text === RULE || !l.length ? [l] : wrapSegs(l, w)));
     const height = Math.max(1, details.height || 20);
-    commentScroll = Math.max(0, Math.min(commentScroll, rows.length - height));
-    const shown = rows.slice(commentScroll, commentScroll + height);
-    detailP.textRules = { of: details, rows: shown.flatMap((r, n) => (r[0]?.text === RULE ? [n] : [])) };
+    detailMax = Math.max(0, rows.length - height);
+    // A log scrolled back to its end follows it again.
+    if (o.tail && detailScroll !== null && detailScroll >= detailMax) detailScroll = null;
+    detailFirst = Math.max(0, Math.min(detailScroll ?? (o.tail ? detailMax : 0), detailMax));
+    const shown = rows.slice(detailFirst, detailFirst + height);
+    const rules = shown.flatMap((r, n) => (r[0]?.text === RULE ? [n] : []));
+    detailP.textRules = rules.length ? { of: details, rows: rules } : null;
     details.content = styled(...shown.map((r) => (r[0]?.text === RULE ? [] : r)));
+  };
+
+  const scrollDetail = (by: number) => {
+    detailScroll = Math.max(0, Math.min(detailFirst + by, detailMax));
+    renderDetail();
   };
 
   // Reads the card's comments unless they're known for it as it is now; `force` reads them again.
@@ -600,7 +612,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         ? [["h", "back"], ...(detailOf === "card" && detailP.tab === 1 ? [["j/k", "scroll"] as [string, string]] : []), ["[/]", "tab"], ["o", "open"]]
         : focus === "project"
           ? [["enter", "switch project"]]
-          : [["j/k", "move"], ["[/]", "tab"], ...(detailP.tabs.length > 1 ? [["</>", "detail tab"] as [string, string]] : []), ["enter", "details"], ["o", "open"]];
+          : [["j/k", "move"], ["[/]", "tab"], ...(detailP.tabs.length > 1 ? [["</>", "detail tab"] as [string, string]] : []), ["J/K", "scroll detail"], ["enter", "details"], ["o", "open"]];
     if (detailOf === "job") {
       const j = selectedJob();
       if (j?.runs.some((r) => r.tmuxSession)) k.push(["a", "attach"]);
@@ -656,7 +668,9 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     worksP.node.flexGrow = f === "works" ? 3 : 1;
     cardsP.node.flexGrow = f === "cards" ? 3 : 1;
     if (f === "works" || f === "cards" || f === "jobs") {
-      detailOf = f === "works" ? "work" : f === "jobs" ? "job" : "card";
+      const of = f === "works" ? "work" : f === "jobs" ? "job" : "card";
+      if (of !== detailOf) detailScroll = null;
+      detailOf = of;
       renderDetail();
       if (f === "jobs") void loadJobLog();
     }
@@ -905,8 +919,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const detailTab = (dir: 1 | -1) => {
     if (detailP.tabs.length < 2) return;
     detailP.setTab(detailP.tab + dir);
+    detailScroll = null;
     if (detailOf === "card") {
-      commentScroll = 0;
       const card = cards.selected ? cardById(cards.selected.id) : undefined;
       if (card && detailP.tab === 1) ensureComments(card, true);
     }
@@ -959,8 +973,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       case "down":
         if (focus === "project") break;
         if (focus === "detail" && detailOf === "card" && detailP.tab === 1) {
-          commentScroll++;
-          renderDetail();
+          scrollDetail(1);
           break;
         }
         if (focus === "works") followWork = null;
@@ -970,12 +983,18 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       case "up":
         if (focus === "project") break;
         if (focus === "detail" && detailOf === "card" && detailP.tab === 1) {
-          commentScroll = Math.max(0, commentScroll - 1);
-          renderDetail();
+          scrollDetail(-1);
           break;
         }
         if (focus === "works") followWork = null;
         (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(-1);
+        break;
+      // The detail panel's text, from wherever focus is.
+      case "J":
+        scrollDetail(1);
+        break;
+      case "K":
+        scrollDetail(-1);
         break;
       case "[":
       case "]":
@@ -1033,11 +1052,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   });
   cards.onMove = () => {
     if (focus === "cards") detailOf = "card";
-    commentScroll = 0;
+    detailScroll = null;
     renderDetail();
   };
   jobList.onMove = () => {
     if (focus === "jobs") detailOf = "job";
+    detailScroll = null;
     jobLog = [];
     renderDetail();
     renderBar();
@@ -1045,6 +1065,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
   works.onMove = () => {
     if (focus === "works") detailOf = "work";
+    detailScroll = null;
     logLines = [];
     planText = "";
     renderDetail();

@@ -3,6 +3,10 @@
 default:
     @just --list
 
+# Install what factory needs, set up the repo, then check the credentials (on a fresh Mac: sh packages/preflight/preflight.sh)
+preflight *args:
+    sh packages/preflight/preflight.sh {{args}}
+
 # Open the TUI (starts the daemon if it isn't running)
 tui:
     bun run tui

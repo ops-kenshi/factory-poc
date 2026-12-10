@@ -15,6 +15,21 @@ const modelChoice = z.object({
   effort: z.enum(EFFORTS).default("medium"),
 });
 
+// What a project's worktree copy list starts as: files apps commonly need to run but keep out of git (from
+// cards-gh's Worktree Files).
+export const DEFAULT_WORKTREE_COPY = [
+  ".env",
+  ".env.*",
+  ".envrc",
+  ".dev.vars",
+  "config/master.key",
+  "config/credentials/*.key",
+  "docker-compose.override.yml",
+  "compose.override.yaml",
+  ".claude/settings.local.json",
+  "CLAUDE.local.md",
+];
+
 // The ClickUp status each step maps to. Empty until picked in onboarding.
 const status = z.string().nullable().default(null);
 
@@ -51,8 +66,8 @@ export const settingsSchema = z.strictObject({
       enabled: z.boolean().default(true),
       // Empty: <repo>/.worktrees
       dir: z.string().default(""),
-      // Globs copied from the main checkout into each new worktree (e.g. ".env").
-      copy: z.array(z.string()).default([]),
+      // Globs copied from the main checkout into each new worktree.
+      copy: z.array(z.string()).default(() => [...DEFAULT_WORKTREE_COPY]),
       setup: z.string().default(""),
       teardown: z.string().default(""),
     })

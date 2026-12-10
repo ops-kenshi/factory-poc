@@ -27,12 +27,12 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
 
   // Asks where to clone `url`, says where the repo will end up, and clones it. The repo's path, or null to go back.
   // A folder from the browser, or typed (t in the browser) when it doesn't exist yet. Null to go back.
-  const chooseFolder = async (title: string, start: string, note: Seg[][], placeholder: string): Promise<string | null> => {
+  const chooseFolder = async (title: string, start: string, placeholder: string): Promise<string | null> => {
     for (;;) {
-      const r = await m.browse(title, { start, note, allowType: true });
+      const r = await m.browse(title, { start, allowType: true });
       if (!r) return null;
       if (r.kind === "path") return r.path;
-      const typed = await m.text(title, { initial: `${r.dir === "/" ? "" : r.dir}/`, placeholder, note });
+      const typed = await m.text(title, { initial: `${r.dir === "/" ? "" : r.dir}/`, placeholder });
       if (typed) return expandPath(typed, o.cwd);
       start = r.dir;
     }
@@ -41,15 +41,7 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
   const cloneFlow = async (url: string): Promise<string | null> => {
     let folder = o.cwd;
     for (;;) {
-      const picked = await chooseFolder(
-        "Clone it into which folder?",
-        folder,
-        [
-          [dimSeg("An empty or new folder becomes the repo itself; any other folder gets a new folder for the repo inside it.")],
-          [dimSeg("t types a path, for a folder that doesn't exist yet.")],
-        ],
-        "~/dev/new-folder",
-      );
+      const picked = await chooseFolder("Clone it into which folder?", folder, "~/dev/new-folder");
       if (!picked) return null;
       folder = picked;
       let plan: ClonePlan;
@@ -103,12 +95,7 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
       if (choice === null) return false;
       let input = ".";
       if (choice === "browse") {
-        const picked = await chooseFolder(
-          "Which folder is the repo?",
-          o.cwd,
-          [[dimSeg("Folders marked git are repos. A folder inside a repo works too: factory uses the repo's root.")]],
-          "~/dev/my-app",
-        );
+        const picked = await chooseFolder("Which folder is the repo?", o.cwd, "~/dev/my-app");
         if (!picked) continue;
         input = picked;
       } else if (choice === "type") {

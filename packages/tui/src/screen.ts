@@ -1,17 +1,19 @@
 // The main screen (plan "TUI → Main screen"), in the look of docs/tui-theme.md:
 //
 //   [1] Project          │ [0] Card            Overview
-//   [2] Works            │  pill · title · meta
-//   [3] Cards            │
+//   [2] Jobs             │  pill · title · meta
+//   [3] Works            │
+//   [4] Cards            │
 //                        │  ├────────────┤
 //                        │  details
 //   keys                                  [ project · synced 2m ago ]
 //
 // Both lists are live: they reload on the daemon's events (SSE).
-import { attachArgv } from "@factory/agent";
+import { attachArgv, listSessions } from "@factory/agent";
 import {
   type Artifact,
   type Card,
+  type CardComment,
   type DaemonClient,
   type FactoryEvent,
   type Job,
@@ -46,16 +48,70 @@ import {
   theme,
   tildify,
   timeCell,
+  wrapSegs,
 } from "@factory/tui-kit";
 import { BoxRenderable, type CliRenderer, type KeyEvent, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
 import { onboard } from "./onboarding.ts";
 import { editSettings } from "./settings-page.ts";
 
-type Focus = "project" | "works" | "cards" | "detail";
-type JobView = Job & { runs: Run[] };
+type Focus = "project" | "jobs" | "works" | "cards" | "detail";
+// A run with what its end reported (grouping's counts, a stage's commit…).
+type RunView = Run & { summary?: Record<string, unknown> };
+type JobView = Job & { runs: RunView[] };
 type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
 const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
+const JOB_TABS_DETAIL = ["Overview", "Log"];
+
+// ---------- jobs ----------
+
+const JOB_NAMES: Record<string, string> = {
+  "work-creation": "Grouping",
+  planning: "Planning",
+  development: "Development",
+  testing: "Testing",
+  delivery: "Delivery",
+  worktree: "Worktree",
+  "tracker.move": "Move cards",
+  "tracker.needs-info": "Needs-info tag",
+  "tracker.untag": "Take off the tag",
+};
+const jobName = (type: string) => JOB_NAMES[type] ?? type;
+const ongoing = (j: Job) => j.state === "queued" || j.state === "leased" || j.state === "waiting";
+const lastRunOf = (j: JobView): RunView | null => [...j.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
+const JOB_PILL = { queued: "pending", leased: "running", waiting: "waiting", succeeded: "done", failed: "failed", cancelled: "gone" } as const;
+// How many rows the Jobs panel shows while it isn't focused (only what's running).
+const JOBS_COMPACT = 4;
+
+function jobMark(j: Job): Row["mark"] {
+  switch (j.state) {
+    case "leased":
+      return (n: number) => markSeg("running", n);
+    case "queued":
+      return markSeg("pending");
+    case "waiting":
+      return markSeg("waiting");
+    case "succeeded":
+      return markSeg("done");
+    case "failed":
+      return markSeg("failed");
+    default:
+      return markSeg("gone");
+  }
+}
+
+const JOB_STATE = { queued: "queued", leased: "running", waiting: "retry soon", succeeded: "done", failed: "failed", cancelled: "cancelled" } as const;
+
+// What a finished job did, in a few words (grouping's counts); null when its state says it all.
+function jobResult(j: JobView): string | null {
+  const s = lastRunOf(j)?.summary ?? {};
+  if (j.type === "work-creation" && j.state === "succeeded" && typeof s.works === "number") {
+    return `${s.works} work${s.works === 1 ? "" : "s"} · ${s.needsHuman ?? 0} need info · ${s.ignored ?? 0} ignored`;
+  }
+  return null;
+}
+// The row's label: the result, else the state when the mark doesn't show it.
+const jobLabel = (j: JobView) => jobResult(j) ?? (j.state === "leased" || j.state === "succeeded" ? "" : JOB_STATE[j.state]);
 
 // ✓ Planning 4m ─ / Development 3m ─ · Testing ─ · Delivery
 function stageStrip(stages: Stage[]): Seg[] {
@@ -140,24 +196,31 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   // ---------- layout ----------
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
-  const left = new BoxRenderable(renderer, { flexDirection: "column", width: "42%", minWidth: 34, maxWidth: 72 });
+  const left = new BoxRenderable(renderer, { flexDirection: "column", width: "42%", minWidth: 34, maxWidth: 72, flexShrink: 0 });
   // Like lazygit's Status panel: one row, the project you're on; enter switches.
   const projectP = new Panel(renderer, { name: "Project", key: "1", box: { height: 3, flexShrink: 0 } });
   const projectLine = new TextRenderable(renderer, { content: "", paddingX: 1, wrapMode: "none" });
   projectP.add(projectLine);
-  const worksP = new Panel(renderer, { name: "Works", key: "2", tabs: WORK_TABS.map((t) => t.name), box: { flexGrow: 1 } });
+  // What's running; all recent jobs when focused (it grows then).
+  const jobsP = new Panel(renderer, { name: "Jobs", key: "2", box: { height: 3, flexShrink: 0 } });
+  const jobList = new RowList(renderer);
+  jobsP.add(jobList.node);
+  jobsP.scrollsWith(jobList);
+  const worksP = new Panel(renderer, { name: "Works", key: "3", tabs: WORK_TABS.map((t) => t.name), box: { flexGrow: 1 } });
   const works = new RowList(renderer);
   worksP.add(works.node);
   worksP.scrollsWith(works);
-  const cardsP = new Panel(renderer, { name: "Cards", key: "3", tabs: ["Unassigned", "Needs info", "All"], box: { flexGrow: 3 } });
+  const cardsP = new Panel(renderer, { name: "Cards", key: "4", tabs: ["Unassigned", "Needs info", "All"], box: { flexGrow: 3 } });
   const cards = new RowList(renderer);
   cardsP.add(cards.node);
   cardsP.scrollsWith(cards);
   left.add(projectP.node);
+  left.add(jobsP.node);
   left.add(worksP.node);
   left.add(cardsP.node);
 
-  const detailP = new Panel(renderer, { name: "Card", key: "0", tabs: ["Overview"], box: { flexGrow: 1 } });
+  // flexBasis 0: the detail takes the room left, instead of growing to its longest unwrapped line.
+  const detailP = new Panel(renderer, { name: "Card", key: "0", tabs: ["Overview"], box: { flexGrow: 1, flexBasis: 0, minWidth: 0 } });
   const header = new TextRenderable(renderer, { content: "", flexShrink: 0, paddingX: 1, wrapMode: "none" });
   const details = new TextRenderable(renderer, { content: "", flexGrow: 1, paddingX: 1, wrapMode: "word" });
   detailP.add(header);
@@ -180,7 +243,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   let allWorks: Work[] = [];
   let jobs: JobView[] = [];
   // What the detail panel shows: the last list moved in.
-  let detailOf: "card" | "work" = "card";
+  let detailOf: "card" | "work" | "job" = "card";
   // The selected work's jobs and artifacts, and what its Log and Plan tabs show.
   let workView: WorkView | null = null;
   let logLines: string[] = [];
@@ -193,6 +256,14 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   let note = "";
   let focus: Focus = "cards";
   let lastLeft: Exclude<Focus, "detail"> = "cards";
+  // The selected job's Log tab.
+  let jobLog: string[] = [];
+  // Cards' comments, read when a card is selected (like cards: browsing a card gets its count), kept per card until
+  // it changes (its dateUpdated) or the Comments tab is opened again. `scroll`: the first row shown.
+  const comments = new Map<string, { at: number; list: CardComment[] } | { at: number; error: string }>();
+  const loadingComments = new Set<string>();
+  let commentTimer: ReturnType<typeof setTimeout> | null = null;
+  let commentScroll = 0;
   const follow = new AbortController();
 
   // The statuses grouping takes cards from: the triage ones and "ready for ai".
@@ -267,6 +338,92 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     }
   };
 
+  const workNumber = (id: string | null) => (id ? allWorks.find((w) => w.id === id)?.number : undefined);
+  const jobTitle = (j: JobView) => {
+    const n = workNumber(j.workId);
+    const cards = Array.isArray(j.payload.cards) ? j.payload.cards.length : 0;
+    return `${jobName(j.type)}${n ? ` · WO-${n}` : j.type === "work-creation" && cards ? ` · ${cards} card${cards === 1 ? "" : "s"}` : ""}`;
+  };
+
+  const renderJobs = () => {
+    const open = focus === "jobs";
+    const list = open ? jobs : jobs.filter(ongoing);
+    jobList.empty = !project ? "No project yet." : open ? "No jobs yet." : "Nothing running.";
+    jobList.setRows(
+      list.map((j) => {
+        const run = lastRunOf(j);
+        return {
+          id: j.id,
+          time:
+            j.state === "leased" && run
+              ? () => timeCell("running", Date.now() - run.startedAt)
+              : j.state === "queued" || j.state === "waiting"
+                ? timeCell("not-run")
+                : () => timeCell("finished", Date.now() - (run?.finishedAt ?? j.updatedAt)),
+          title: jobTitle(j),
+          label: { text: jobLabel(j), fg: j.state === "failed" ? theme.failure : j.state === "waiting" ? theme.waiting : undefined },
+          mark: jobMark(j),
+        };
+      }),
+    );
+    const running = jobs.filter(ongoing).length;
+    jobsP.footer = open ? `${jobs.length} recent` : running ? `${running} running` : "";
+    if (!open) jobsP.node.height = Math.max(1, Math.min(list.length, JOBS_COMPACT)) + 2;
+  };
+
+  const selectedJob = () => jobs.find((j) => j.id === jobList.selected?.id) ?? null;
+
+  const renderJob = (j: JobView) => {
+    detailP.name = "Job";
+    if (detailP.tabs !== JOB_TABS_DETAIL) {
+      detailP.tabs = JOB_TABS_DETAIL;
+      detailP.tab = 0;
+    }
+    const run = lastRunOf(j);
+    const claude = j.runs.some((r) => r.tmuxSession);
+    if (detailP.tab === 1) {
+      header.content = styled([{ text: plain(jobTitle(j)), bold: true }, dimSeg(`  ${run ? `attempt ${run.attempt} · ${run.outcome}` : "no runs yet"}`)]);
+      const rows = Math.max(1, details.height || 20);
+      details.content = styled(
+        ...(jobLog.length
+          ? jobLog.slice(-rows).map((l) => [{ text: plain(l) }])
+          : [[dimSeg(claude ? "No output yet." : "This job runs in the daemon: it has no Claude output.")]]),
+      );
+      return;
+    }
+    header.content = styled([
+      ...pill(JOB_STATE[j.state][0]!.toUpperCase() + JOB_STATE[j.state].slice(1), pillColor(JOB_PILL[j.state])),
+      { text: " " },
+      { text: plain(jobTitle(j)), bold: true },
+      dimSeg(`  attempt ${j.attempts} of ${j.maxAttempts} · made ${ago(j.createdAt)}`),
+    ]);
+    const row = (k: string, v: Seg[]): Seg[] => [dimSeg(k.padEnd(12)), ...v];
+    const lines: Seg[][] = [];
+    const n = workNumber(j.workId);
+    if (n) lines.push(row("Work", [{ text: plain(`WO-${n} ${allWorks.find((w) => w.id === j.workId)?.title ?? ""}`) }]));
+    const result = jobResult(j);
+    if (result) lines.push(row("Result", [{ text: result, bold: true }]));
+    lines.push(row("Kind", [{ text: claude ? "Claude session" : "in the daemon" }]));
+    if (run?.model) lines.push(row("Model", [{ text: plain(run.model) }]));
+    if (j.lastError) lines.push([], [{ text: j.state === "waiting" ? "Failed, trying again soon:" : "Last error:", fg: j.state === "failed" ? theme.failure : theme.waiting }], [dimSeg(plain(j.lastError.split("\n")[0]!.slice(0, 300)))]);
+    if (j.runs.length) {
+      lines.push([], [dimSeg("Runs")]);
+      for (const r of [...j.runs].sort((a, b) => a.attempt - b.attempt)) {
+        const took = shortDuration((r.finishedAt ?? Date.now()) - r.startedAt);
+        const cost = r.costUsd ? ` · $${r.costUsd.toFixed(3)}` : "";
+        lines.push([
+          { text: `  #${r.attempt} ` },
+          { text: r.outcome, fg: r.outcome === "succeeded" ? theme.focus : r.outcome === "running" ? theme.running : r.outcome === "failed" || r.outcome === "lost" ? theme.failure : theme.dim },
+          dimSeg(`  ${took}${cost}${r.tmuxSession ? `  ${r.tmuxSession}` : ""}`),
+        ]);
+      }
+    }
+    lines.push([]);
+    if (claude) lines.push([dimSeg("l, then ] for its Log. a attaches to its tmux session while it runs, and for 10 minutes after it ends.")]);
+    if (j.state === "failed") lines.push([dimSeg("r runs it again.")]);
+    details.content = styled(...lines);
+  };
+
   const lastRun = () => {
     const runs = (workView?.jobs ?? []).flatMap((j) => j.runs.map((r) => ({ ...r, type: j.type })));
     return runs.sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
@@ -323,14 +480,20 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   const renderDetail = () => {
+    const job = detailOf === "job" ? selectedJob() : null;
+    if (job) return renderJob(job);
     const work = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id) : undefined;
     if (work) return renderWork(work);
     detailP.name = "Card";
-    if (detailP.tabs === WORK_TABS_DETAIL) {
-      detailP.tabs = ["Overview"];
-      detailP.tab = 0;
-    }
     const card = allCards.find((c) => c.id === cards.selected?.id);
+    const fromOther = detailP.tabs === WORK_TABS_DETAIL || detailP.tabs === JOB_TABS_DETAIL;
+    const got = card ? comments.get(card.id) : undefined;
+    const count = got && "list" in got ? got.list.length : 0;
+    const tab = fromOther || !card ? 0 : detailP.tab;
+    detailP.tabs = card ? ["Overview", count ? `Comments (${count})` : "Comments"] : ["Overview"];
+    detailP.tab = tab;
+    if (card) ensureComments(card);
+    if (card && detailP.tab === 1) return renderComments(card);
     if (!card) {
       header.content = styled([dimSeg(project ? "No card selected." : "No project yet.")]);
       details.content = styled(
@@ -366,6 +529,56 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     );
   };
 
+  // Like cards' thread: who wrote it (bold) on the left, when (dim) on the right, the text under it, a dim rule
+  // between two. Pre-wrapped, so j/k can scroll it by rows.
+  const renderComments = (card: Card) => {
+    const got = comments.get(card.id);
+    const w = Math.max(20, (details.width || 60) - 2);
+    header.content = styled([
+      { text: plain(card.customId ? `${card.customId} ${card.name}` : card.name), bold: true },
+      dimSeg(got && "list" in got && got.list.length ? `  ${got.list.length} comment${got.list.length === 1 ? "" : "s"} · newest first` : ""),
+    ]);
+    let rows: Seg[][];
+    if (!got) rows = [[dimSeg("Loading comments…")]];
+    else if ("error" in got) rows = [[{ text: plain(`Comments unavailable: ${got.error}`), fg: theme.failure }]];
+    else if (!got.list.length) rows = [[dimSeg("No comments.")]];
+    else {
+      rows = [];
+      got.list.forEach((c, i) => {
+        if (i) rows.push([], [dimSeg("─".repeat(w))], []);
+        const when = `${new Date(c.date).toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })} · ${ago(c.date)}`;
+        const name = plain(c.author);
+        const gap = Math.max(2, w - Bun.stringWidth(name) - Bun.stringWidth(when));
+        rows.push([{ text: name, bold: true }, { text: " ".repeat(gap) }, dimSeg(when)]);
+        for (const l of plain(c.text).trimEnd().split("\n")) rows.push(...wrapSegs([{ text: l }], w));
+      });
+      rows.push([], [dimSeg("end of thread")]);
+    }
+    const height = Math.max(1, details.height || 20);
+    commentScroll = Math.max(0, Math.min(commentScroll, rows.length - height));
+    details.content = styled(...rows.slice(commentScroll, commentScroll + height));
+  };
+
+  // Reads the card's comments unless they're known for it as it is now; `force` reads them again.
+  const ensureComments = (card: Card, force = false) => {
+    const got = comments.get(card.id);
+    if (!project || loadingComments.has(card.id) || (!force && got && got.at === card.dateUpdated)) return;
+    if (commentTimer) clearTimeout(commentTimer);
+    const projectId = project.id;
+    // A moment after the cursor stops, so j-j-j doesn't read every card on the way.
+    commentTimer = setTimeout(async () => {
+      loadingComments.add(card.id);
+      try {
+        const list = await client.get<CardComment[]>(`/projects/${projectId}/cards/${card.id}/comments`);
+        comments.set(card.id, { at: card.dateUpdated, list });
+      } catch (err) {
+        comments.set(card.id, { at: card.dateUpdated, error: errText(err) });
+      }
+      loadingComments.delete(card.id);
+      if (detailOf === "card" && cards.selected?.id === card.id) renderDetail();
+    }, force ? 0 : 250);
+  };
+
   const renderProject = () => {
     if (!project) {
       projectLine.content = styled([dimSeg("No project yet")]);
@@ -378,10 +591,15 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const renderBar = () => {
     const k: [string, string][] =
       focus === "detail"
-        ? [["h", "back"], ["o", "open"]]
+        ? [["h", "back"], ...(detailOf === "card" && detailP.tab === 1 ? [["j/k", "scroll"] as [string, string]] : []), ["[/]", "tab"], ["o", "open"]]
         : focus === "project"
           ? [["enter", "switch project"]]
           : [["j/k", "move"], ["[/]", "tab"], ["enter", "details"], ["o", "open"]];
+    if (detailOf === "job") {
+      const j = selectedJob();
+      if (j?.runs.some((r) => r.tmuxSession)) k.push(["a", "attach"]);
+      if (j?.state === "failed") k.push(["r", "retry"]);
+    }
     if (detailOf === "work" && works.selected) {
       const w = allWorks.find((x) => x.id === works.selected!.id);
       if (w?.status === "pending") k.push(["g", "go"]);
@@ -412,16 +630,29 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     focus = f;
     if (f !== "detail") lastLeft = f;
     projectP.focused = f === "project";
+    jobsP.focused = f === "jobs";
+    jobList.focused = f === "jobs";
     worksP.focused = f === "works";
     cardsP.focused = f === "cards";
     detailP.focused = f === "detail";
     works.focused = f === "works";
     cards.focused = f === "cards";
+    // Jobs grows when focused (all recent jobs); otherwise it's only as tall as what's running.
+    if (f === "jobs") {
+      jobsP.node.height = "auto";
+      jobsP.node.flexGrow = 3;
+      jobsP.node.flexShrink = 1;
+    } else if (f !== "detail") {
+      jobsP.node.flexGrow = 0;
+      jobsP.node.flexShrink = 0;
+    }
+    if (f !== "detail") renderJobs();
     worksP.node.flexGrow = f === "works" ? 3 : 1;
-    cardsP.node.flexGrow = f === "works" ? 1 : 3;
-    if (f === "works" || f === "cards") {
-      detailOf = f === "works" ? "work" : "card";
+    cardsP.node.flexGrow = f === "cards" ? 3 : 1;
+    if (f === "works" || f === "cards" || f === "jobs") {
+      detailOf = f === "works" ? "work" : f === "jobs" ? "job" : "card";
       renderDetail();
+      if (f === "jobs") void loadJobLog();
     }
     renderBar();
   };
@@ -431,6 +662,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const reload = async () => {
     renderProject();
     if (!project) {
+      renderJobs();
       renderWorks();
       return renderCards();
     }
@@ -441,17 +673,19 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         client.get<Card[]>(`/projects/${id}/cards`),
         client.get<SyncState>(`/projects/${id}/sync`),
         client.get<Work[]>(`/projects/${id}/works`),
-        client.get<JobView[]>(`/projects/${id}/jobs?limit=10`),
+        client.get<JobView[]>(`/projects/${id}/jobs?limit=50`),
       ]);
       connected = true;
     } catch (err) {
       note = errText(err);
     }
     renderProject();
+    renderJobs();
     renderWorks();
     renderCards();
     renderBar();
     void loadWork();
+    void loadJobLog();
   };
   const reloadSoon = () => {
     if (reloadTimer) clearTimeout(reloadTimer);
@@ -524,6 +758,59 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       note = errText(err);
     }
     renderDetail();
+    renderBar();
+  };
+
+  // The selected job's last run, as its Log tab shows it.
+  const loadJobLog = async () => {
+    const j = detailOf === "job" && detailP.tab === 1 ? selectedJob() : null;
+    const run = j ? lastRunOf(j) : null;
+    if (!run?.tmuxSession) {
+      jobLog = [];
+      if (detailOf === "job") renderDetail();
+      return;
+    }
+    try {
+      jobLog = (await client.get<{ lines: string[] }>(`/runs/${run.id}/log?lines=400`)).lines;
+    } catch (err) {
+      note = errText(err);
+    }
+    renderDetail();
+  };
+
+  // Its tmux session: while it runs, and for a while after (the daemon closes it 10 minutes after the run ends).
+  const attachJob = async () => {
+    const j = selectedJob();
+    if (!j || modals.open) return;
+    const run = [...j.runs].filter((r) => r.tmuxSession).sort((a, b) => b.startedAt - a.startedAt)[0];
+    const tmux = Bun.which("tmux");
+    if (!run?.tmuxSession) {
+      note = "this job has no Claude session";
+      return renderBar();
+    }
+    if (!tmux) {
+      note = "tmux isn't on PATH";
+      return renderBar();
+    }
+    if (!listSessions(tmux).includes(run.tmuxSession)) {
+      note = "its session is closed; the Log tab has its output";
+      return renderBar();
+    }
+    await renderer.suspend();
+    Bun.spawnSync(attachArgv(tmux, run.tmuxSession), { stdio: ["inherit", "inherit", "inherit"] });
+    await renderer.resume();
+    void loadJobLog();
+  };
+
+  const retryJob = async () => {
+    const j = selectedJob();
+    if (!j || j.state !== "failed" || modals.open) return;
+    try {
+      await client.post(`/jobs/${j.id}/retry`);
+      note = `${jobName(j.type)} retrying`;
+    } catch (err) {
+      note = errText(err);
+    }
     renderBar();
   };
 
@@ -621,9 +908,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         setFocus("project");
         break;
       case "2":
-        setFocus("works");
+        setFocus("jobs");
         break;
       case "3":
+        setFocus("works");
+        break;
+      case "4":
         setFocus("cards");
         break;
       case "0":
@@ -641,19 +931,29 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       case "return":
       case "enter":
         if (focus === "project") void pickProject();
-        else if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected)) setFocus("detail");
+        else if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected) || (focus === "jobs" && jobList.selected)) setFocus("detail");
         break;
       case "j":
       case "down":
         if (focus === "project") break;
+        if (focus === "detail" && detailOf === "card" && detailP.tab === 1) {
+          commentScroll++;
+          renderDetail();
+          break;
+        }
         if (focus === "works") followWork = null;
-        (focus === "works" ? works : cards).move(1);
+        (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(1);
         break;
       case "k":
       case "up":
         if (focus === "project") break;
+        if (focus === "detail" && detailOf === "card" && detailP.tab === 1) {
+          commentScroll = Math.max(0, commentScroll - 1);
+          renderDetail();
+          break;
+        }
         if (focus === "works") followWork = null;
-        (focus === "works" ? works : cards).move(-1);
+        (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(-1);
         break;
       case "[":
       case "]":
@@ -669,6 +969,16 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
           detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
           renderDetail();
           void loadWork();
+        } else if (focus === "detail" && detailOf === "card" && cards.selected) {
+          detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
+          commentScroll = 0;
+          const card = cardById(cards.selected.id);
+          if (card && detailP.tab === 1) ensureComments(card, true);
+          renderDetail();
+        } else if (focus === "detail" && detailOf === "job") {
+          detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
+          renderDetail();
+          void loadJobLog();
         }
         break;
       case "g":
@@ -679,9 +989,11 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         break;
       case "r":
         if (detailOf === "work") void workAction("retry");
+        else if (detailOf === "job") void retryJob();
         break;
       case "a":
         if (detailOf === "work") void attach();
+        else if (detailOf === "job") void attachJob();
         break;
       case "R":
         void regroup();
@@ -708,7 +1020,15 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   });
   cards.onMove = () => {
     if (focus === "cards") detailOf = "card";
+    commentScroll = 0;
     renderDetail();
+  };
+  jobList.onMove = () => {
+    if (focus === "jobs") detailOf = "job";
+    jobLog = [];
+    renderDetail();
+    renderBar();
+    void loadJobLog();
   };
   works.onMove = () => {
     if (focus === "works") detailOf = "work";
@@ -735,6 +1055,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   // An open Log tab follows the run.
   const logTimer = setInterval(() => {
     if (detailOf === "work" && detailP.tab === 1 && !modals.open) void loadWork();
+    if (detailOf === "job" && detailP.tab === 1 && !modals.open) void loadJobLog();
   }, 2_000);
   setFocus("cards");
   renderCards();
@@ -758,6 +1079,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     clearInterval(barTimer);
     clearInterval(logTimer);
     if (reloadTimer) clearTimeout(reloadTimer);
+    if (commentTimer) clearTimeout(commentTimer);
+    jobList.destroy();
     works.destroy();
     cards.destroy();
   };

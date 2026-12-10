@@ -2,7 +2,7 @@
 export { theme, initTheme, mix, type Theme } from "./theme.ts";
 export {
   type Seg, seg, dimSeg, boldSeg, plain, styled, width, drawSegs, cut, pill, pillColor, badge, keys, shortDuration, timeCell,
-  markSeg, type Mark,
+  markSeg, type Mark, wrapSegs,
 } from "./text.ts";
 export { Panel, type PanelOptions, type Scrollable } from "./panel.ts";
 export { RowList, type Row, ticker } from "./list.ts";

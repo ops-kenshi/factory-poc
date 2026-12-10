@@ -125,6 +125,11 @@ export function jobsRepo(sqlite: Database) {
         .filter((j) => !type || j.type === type);
     },
 
+    // A work's jobs, oldest first.
+    ofWork(workId: string): Job[] {
+      return sqlite.query<JobRow, [string]>("SELECT * FROM jobs WHERE work_id = ? ORDER BY created_at, rowid").all(workId).map(toJob);
+    },
+
     // Newest first.
     recent(projectId: string, limit = 20): Job[] {
       return sqlite

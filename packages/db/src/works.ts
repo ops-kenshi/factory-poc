@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Work, WorkCard, WorkStatus } from "@factory/core";
+import { type Artifact, type ArtifactKind, STAGES, type Stage, type StageName, type StageState, type Work, type WorkCard, type WorkStatus } from "@factory/core";
 
 type Row = {
   id: string;
@@ -11,6 +11,7 @@ type Row = {
   status: WorkStatus;
   waiting_reason: string | null;
   branch: string | null;
+  worktree_path: string | null;
   pr_url: string | null;
   card_changed: number;
   created_at: number;
@@ -33,6 +34,13 @@ export function worksRepo(sqlite: Database) {
       .query<{ card_id: string; part: string | null }, [string]>("SELECT card_id, part FROM work_cards WHERE work_id = ? ORDER BY rowid")
       .all(workId)
       .map((r) => ({ cardId: r.card_id, part: r.part }));
+  const stagesOf = (workId: string): Stage[] =>
+    sqlite
+      .query<{ name: StageName; position: number; state: StageState; started_at: number | null; finished_at: number | null }, [string, string]>(
+        "SELECT name, position, state, started_at, finished_at FROM stages WHERE work_id = ? AND revision = (SELECT current_revision FROM works WHERE id = ?) ORDER BY position",
+      )
+      .all(workId, workId)
+      .map((s) => ({ name: s.name, position: s.position, state: s.state, startedAt: s.started_at, finishedAt: s.finished_at }));
   const toWork = (r: Row): Work => ({
     id: r.id,
     projectId: r.project_id,
@@ -43,9 +51,11 @@ export function worksRepo(sqlite: Database) {
     status: r.status,
     waitingReason: r.waiting_reason,
     branch: r.branch,
+    worktreePath: r.worktree_path,
     prUrl: r.pr_url,
     cardChanged: r.card_changed === 1,
     cards: cardsOf(r.id),
+    stages: stagesOf(r.id),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
   });
@@ -79,6 +89,57 @@ export function worksRepo(sqlite: Database) {
     list(projectId: string, opts: { status?: WorkStatus[] } = {}): Work[] {
       const rows = sqlite.query<Row, [string]>("SELECT * FROM works WHERE project_id = ? ORDER BY number DESC").all(projectId);
       return rows.filter((r) => !opts.status || opts.status.includes(r.status)).map(toWork);
+    },
+
+    setStatus(id: string, status: WorkStatus, waitingReason: string | null = null, now = Date.now()): void {
+      sqlite.query("UPDATE works SET status = ?, waiting_reason = ?, updated_at = ? WHERE id = ?").run(status, waitingReason, now, id);
+    },
+
+    setCheckout(id: string, branch: string, worktreePath: string, now = Date.now()): void {
+      sqlite.query("UPDATE works SET branch = ?, worktree_path = ?, updated_at = ? WHERE id = ?").run(branch, worktreePath, now, id);
+    },
+
+    setPr(id: string, url: string, now = Date.now()): void {
+      sqlite.query("UPDATE works SET pr_url = ?, updated_at = ? WHERE id = ?").run(url, now, id);
+    },
+
+    // The current revision's stages, made once (all pending).
+    createStages(id: string, now = Date.now()): void {
+      const rev = sqlite.query<{ r: number }, [string]>("SELECT current_revision AS r FROM works WHERE id = ?").get(id)?.r ?? 1;
+      const add = sqlite.query(
+        "INSERT INTO stages(id, work_id, revision, name, position, state) VALUES (?, ?, ?, ?, ?, 'pending') ON CONFLICT(work_id, revision, name) DO NOTHING",
+      );
+      STAGES.forEach((name, i) => add.run(Bun.randomUUIDv7(), id, rev, name, i));
+      sqlite.query("UPDATE works SET updated_at = ? WHERE id = ?").run(now, id);
+    },
+
+    setStage(id: string, name: StageName, state: StageState, now = Date.now()): void {
+      sqlite
+        .query(
+          `UPDATE stages SET state = ?,
+             started_at = CASE WHEN ? = 'running' THEN ? ELSE started_at END,
+             finished_at = CASE WHEN ? IN ('passed', 'failed', 'skipped') THEN ? WHEN ? IN ('pending', 'running') THEN NULL ELSE finished_at END
+           WHERE work_id = ? AND name = ? AND revision = (SELECT current_revision FROM works WHERE id = ?)`,
+        )
+        .run(state, state, now, state, now, state, id, name, id);
+      sqlite.query("UPDATE works SET updated_at = ? WHERE id = ?").run(now, id);
+    },
+
+    addArtifact(a: { workId: string; kind: ArtifactKind; ref?: string | null; content?: string | null; runId?: string | null }, now = Date.now()): void {
+      sqlite
+        .query(
+          "INSERT INTO artifacts(id, work_id, revision, kind, ref, content, run_id, created_at) VALUES (?, ?, (SELECT current_revision FROM works WHERE id = ?), ?, ?, ?, ?, ?)",
+        )
+        .run(Bun.randomUUIDv7(), a.workId, a.workId, a.kind, a.ref ?? null, a.content ?? null, a.runId ?? null, now);
+    },
+
+    // Newest first; `kind` narrows it.
+    artifacts(workId: string, kind?: ArtifactKind): Artifact[] {
+      type ARow = { id: string; work_id: string; revision: number; kind: ArtifactKind; ref: string | null; content: string | null; run_id: string | null; created_at: number };
+      const rows = kind
+        ? sqlite.query<ARow, [string, string]>("SELECT * FROM artifacts WHERE work_id = ? AND kind = ? ORDER BY created_at DESC, rowid DESC").all(workId, kind)
+        : sqlite.query<ARow, [string]>("SELECT * FROM artifacts WHERE work_id = ? ORDER BY created_at DESC, rowid DESC").all(workId);
+      return rows.map((r) => ({ id: r.id, workId: r.work_id, revision: r.revision, kind: r.kind, ref: r.ref, content: r.content, runId: r.run_id, createdAt: r.created_at }));
     },
 
     // Marks the live works holding this card: it changed after the work was made.

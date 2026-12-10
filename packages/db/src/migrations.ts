@@ -155,4 +155,29 @@ export const MIGRATIONS: string[] = [
   );
   ALTER TABLE cards ADD COLUMN triage_note TEXT;
   `,
+  // 3: a work's stages and what its runs leave behind (artifacts).
+  `
+  CREATE TABLE stages(
+    id TEXT PRIMARY KEY,
+    work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    started_at INTEGER,
+    finished_at INTEGER,
+    UNIQUE(work_id, revision, name)
+  );
+  CREATE TABLE artifacts(
+    id TEXT PRIMARY KEY,
+    work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    revision INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    ref TEXT,
+    content TEXT,
+    run_id TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX artifacts_work ON artifacts(work_id, kind, created_at);
+  `,
 ];

@@ -11,6 +11,32 @@ export interface WorkCard {
   part: string | null;
 }
 
+// Planning → Development → Testing → Delivery.
+export const STAGES = ["planning", "development", "testing", "delivery"] as const;
+export type StageName = (typeof STAGES)[number];
+export type StageState = "pending" | "running" | "passed" | "failed" | "skipped";
+
+export interface Stage {
+  name: StageName;
+  position: number;
+  state: StageState;
+  startedAt: number | null;
+  finishedAt: number | null;
+}
+
+export type ArtifactKind = "branch" | "worktree" | "base_sha" | "plan" | "dev_summary" | "test_report" | "test_log" | "commit" | "pr";
+
+export interface Artifact {
+  id: string;
+  workId: string;
+  revision: number;
+  kind: ArtifactKind;
+  ref: string | null;
+  content: string | null;
+  runId: string | null;
+  createdAt: number;
+}
+
 export interface Work {
   id: string;
   projectId: string;
@@ -22,15 +48,17 @@ export interface Work {
   status: WorkStatus;
   waitingReason: string | null;
   branch: string | null;
+  worktreePath: string | null;
   prUrl: string | null;
   // A card changed after the work was made (revisions come later).
   cardChanged: boolean;
   cards: WorkCard[];
+  stages: Stage[];
   createdAt: number;
   updatedAt: number;
 }
 
-export const JOB_TYPES = ["work-creation"] as const;
+export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "planning", "development", "testing"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 // Agent jobs share the AI pool (one at a time by default); the rest run in the shell pool.
 export const AGENT_JOB_TYPES: readonly string[] = ["work-creation", "planning", "development", "testing"];

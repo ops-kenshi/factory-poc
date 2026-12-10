@@ -6,6 +6,9 @@ import type { Db } from "@factory/db";
 
 type Who = { projectId: string; workId?: string | null; jobId?: string | null; runId?: string | null };
 
+// ClickUp keeps tag names in lower case.
+export const hasTag = (task: { tags?: { name: string }[] }, tag: string) => (task.tags ?? []).some((t) => t.name.toLowerCase() === tag.toLowerCase());
+
 export function tracked(api: Api, db: Db, who: Who) {
   return {
     // Sets a card's status, recording what it was. Nothing happens (and nothing is recorded) when it's there already.
@@ -23,6 +26,22 @@ export function tracked(api: Api, db: Db, who: Who) {
       return String(id);
     },
 
+    // Tags a card, unless it has the tag already (then nothing is recorded).
+    async addTag(cardId: string, tag: string): Promise<boolean> {
+      if (hasTag(await api.getTask(cardId), tag)) return false;
+      await api.addTag(cardId, tag);
+      db.footprints.record({ ...who, cardId, kind: "tag.add", target: `tag:${tag}`, before: "off", after: "on" });
+      return true;
+    },
+
+    // Takes a tag off a card, if it's there.
+    async removeTag(cardId: string, tag: string): Promise<boolean> {
+      if (!hasTag(await api.getTask(cardId), tag)) return false;
+      await api.removeTag(cardId, tag);
+      db.footprints.record({ ...who, cardId, kind: "tag.remove", target: `tag:${tag}`, before: "on", after: "off" });
+      return true;
+    },
+
     async updateComment(cardId: string, commentId: string, text: string): Promise<void> {
       const old = (await api.getComments(cardId)).find((c) => String(c.id) === commentId)?.comment_text ?? null;
       await api.updateComment(commentId, text);
@@ -35,18 +54,24 @@ export function tracked(api: Api, db: Db, who: Who) {
 // a status to set, one comment read per card with comments to touch.
 export async function checkRestore(api: Api, footprints: Footprint[]): Promise<{ checks: RestoreCheck[]; settled: string[]; footprints: number }> {
   const plan = planRestore(footprints);
-  const statuses = new Map<string, Promise<string | null>>();
+  const tasks = new Map<string, ReturnType<Api["getTask"]>>();
   const comments = new Map<string, Promise<Map<string, string>>>();
-  const status = (card: string) => {
-    if (!statuses.has(card)) statuses.set(card, api.getTask(card).then((t) => t.status?.status ?? null));
-    return statuses.get(card)!;
+  const task = (card: string) => {
+    if (!tasks.has(card)) tasks.set(card, api.getTask(card));
+    return tasks.get(card)!;
   };
+  const status = async (card: string) => (await task(card)).status?.status ?? null;
   const commentsOf = (card: string) => {
     if (!comments.has(card)) comments.set(card, api.getComments(card).then((cs) => new Map(cs.map((c) => [String(c.id), c.comment_text]))));
     return comments.get(card)!;
   };
   const checks = await Promise.all(
     plan.ops.map(async (op): Promise<RestoreCheck> => {
+      if (op.kind === "tag") {
+        // A tag is on or off: if it's already as it was, there's nothing to do; otherwise it's what factory left.
+        const live = hasTag(await task(op.cardId), op.tag) ? "on" : "off";
+        return { ...op, state: live === op.to ? "done" : "ok", live };
+      }
       if (op.kind === "status") {
         const live = await status(op.cardId);
         if (live !== null && live.toLowerCase() === op.to.toLowerCase()) return { ...op, state: "done", live };
@@ -97,5 +122,7 @@ function apply(api: Api, op: RestoreOp): Promise<unknown> {
       return api.deleteComment(op.commentId);
     case "text":
       return api.updateComment(op.commentId, op.to);
+    case "tag":
+      return op.to === "on" ? api.addTag(op.cardId, op.tag) : api.removeTag(op.cardId, op.tag);
   }
 }

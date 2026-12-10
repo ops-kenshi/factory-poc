@@ -81,6 +81,16 @@ export function footprintsRepo(sqlite: Database) {
       return sqlite.query<{ s: number | null }, [string]>("SELECT MAX(seq) AS s FROM footprints WHERE project_id = ?").get(projectId)!.s ?? 0;
     },
 
+    // Whether factory's last change to a card's tag, not undone, put it on.
+    tagged(projectId: string, cardId: string, tag: string): boolean {
+      const row = sqlite
+        .query<{ kind: string }, [string, string, string]>(
+          "SELECT kind FROM footprints WHERE project_id = ? AND card_id = ? AND target = ? COLLATE NOCASE AND undone_at IS NULL ORDER BY seq DESC LIMIT 1",
+        )
+        .get(projectId, cardId, `tag:${tag}`);
+      return row?.kind === "tag.add";
+    },
+
     markUndone(ids: string[], now = Date.now()): void {
       const q = sqlite.query("UPDATE footprints SET undone_at = ? WHERE id = ?");
       for (const id of ids) q.run(now, id);

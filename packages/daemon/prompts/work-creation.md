@@ -8,7 +8,8 @@ How to group:
   short `part` saying which piece that work does. Otherwise `part` is null.
 - A card that isn't a software task for this repo (a question, a meeting note, a duplicate of an open work, or
   something already done) goes in `ignored` with the reason.
-- A card too unclear to start without asking someone goes in `needs_human` with the question to ask.
+- A card too unclear to start without asking someone goes in `needs_human` with the question to ask. The question is
+  posted on the card as a comment for whoever wrote it: ask for the missing information plainly, in one sentence.
 - Every card you are given must appear exactly once overall: in one work (or in several, split with a part each),
   in `ignored`, or in `needs_human`. Use only the card ids you are given.
 - Don't duplicate an open work that is listed: if a card belongs to one, put it in `ignored` and name the work.

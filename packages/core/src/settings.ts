@@ -57,6 +57,9 @@ export const settingsSchema = z.strictObject({
   triage: z
     .object({
       statuses: z.array(z.string()).default([]),
+      // The tag factory puts on a card grouping couldn't take for lack of information (with a comment saying what's
+      // missing), and takes off once the card is in a work. Empty: no tag and no comment.
+      needsInfoTag: z.string().default("needs more info"),
     })
     .prefault({}),
   sync: z

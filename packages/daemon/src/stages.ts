@@ -170,6 +170,16 @@ function prText(ctx: Ctx, w: Work, testCommand: string) {
   return { title, body: body.join("\n").trim() };
 }
 
+// The comment on a card grouping couldn't take. It says it's from factory, so people know no one typed it.
+export const needsInfoComment = (questions: string[]) =>
+  [
+    "[factory] This card needs more information before factory can work on it:",
+    "",
+    ...questions.map((q) => `- ${q}`),
+    "",
+    "Add it to the card; factory picks the card up again after its next change. (Automated comment from factory.)",
+  ].join("\n");
+
 export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
   return {
     // Moves the work's cards to a step's status ("ai working" after go).
@@ -191,6 +201,40 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         const cu = tracked((await ctx.clickup()).api, ctx.db, { projectId: work.projectId, workId: work.id, jobId: job.id, runId: run.id });
         for (const wc of cards) await cu.setStatus(wc.cardId, status);
         return { ok: true, summary: { cards: cards.length, status } };
+      },
+    },
+
+    // Cards grouping couldn't take for lack of information: the tag, and a comment (from factory) with what's missing.
+    "tracker.needs-info": {
+      kind: "shell",
+      async run(job, run) {
+        const tag = String(job.payload.tag ?? "");
+        const cards = (job.payload.cards ?? []) as { id: string; question: string }[];
+        if (!tag) return { ok: true, summary: { cards: 0 } };
+        const api = (await ctx.clickup()).api;
+        const cu = tracked(api, ctx.db, { projectId: job.projectId, jobId: job.id, runId: run.id });
+        const byCard = new Map<string, string[]>();
+        for (const c of cards) byCard.set(c.id, [...(byCard.get(c.id) ?? []), c.question]);
+        for (const [cardId, questions] of byCard) {
+          await cu.addTag(cardId, tag);
+          const text = needsInfoComment(questions);
+          if (!(await api.getComments(cardId)).some((c) => c.comment_text === text)) await cu.addComment(cardId, text);
+        }
+        return { ok: true, summary: { cards: byCard.size, tag } };
+      },
+    },
+
+    // A new work's cards had the "needs more info" tag: it comes off now they're in a work.
+    "tracker.untag": {
+      kind: "shell",
+      async run(job, run) {
+        const { work } = load(ctx, job);
+        const tag = String(job.payload.tag ?? "");
+        if (!tag) return { ok: true, summary: { cards: 0 } };
+        const cu = tracked((await ctx.clickup()).api, ctx.db, { projectId: work.projectId, workId: work.id, jobId: job.id, runId: run.id });
+        let removed = 0;
+        for (const wc of work.cards) if (await cu.removeTag(wc.cardId, tag)) removed++;
+        return { ok: true, summary: { removed, tag } };
       },
     },
 

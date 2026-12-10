@@ -2,7 +2,7 @@
 // undoing what came after it. Restore never undoes a change someone else made since: each operation says what it
 // expects ClickUp to show now, and a mismatch is a conflict for you to decide.
 
-export type FootprintKind = "status" | "comment.create" | "comment.edit";
+export type FootprintKind = "status" | "comment.create" | "comment.edit" | "tag.add" | "tag.remove";
 
 export interface Footprint {
   id: string;
@@ -11,9 +11,9 @@ export interface Footprint {
   seq: number;
   cardId: string;
   kind: FootprintKind;
-  // "status", or the comment's id.
+  // "status", the comment's id, or "tag:<name>".
   target: string;
-  // What was there before (a status, a comment's text); null when factory created it.
+  // What was there before (a status, a comment's text, "on"/"off" for a tag); null when factory created it.
   before: string | null;
   // What factory left.
   after: string | null;
@@ -42,7 +42,8 @@ export interface SnapshotTag {
 export type RestoreOp =
   | { id: string; kind: "status"; cardId: string; to: string; expect: string; footprints: string[] }
   | { id: string; kind: "delete"; cardId: string; commentId: string; expect: string; footprints: string[] }
-  | { id: string; kind: "text"; cardId: string; commentId: string; to: string; expect: string; footprints: string[] };
+  | { id: string; kind: "text"; cardId: string; commentId: string; to: string; expect: string; footprints: string[] }
+  | { id: string; kind: "tag"; cardId: string; tag: string; to: "on" | "off"; expect: "on" | "off"; footprints: string[] };
 
 export interface RestorePlan {
   ops: RestoreOp[];
@@ -56,7 +57,8 @@ const same = (a: string | null, b: string | null) => (a ?? "").toLowerCase() ===
 
 // The final diff of `footprints` (those after a snapshot): per card and target, only the net change, like a PR's
 // "files changed". A status goes straight back to what it was before the first move. A comment factory created is
-// deleted, whatever edits came after. A comment factory only edited gets its first text back.
+// deleted, whatever edits came after. A comment factory only edited gets its first text back. A tag goes back on or
+// off as it was.
 export function planRestore(footprints: Footprint[]): RestorePlan {
   const groups = new Map<string, Footprint[]>();
   for (const f of [...footprints].sort((a, b) => a.seq - b.seq)) {
@@ -72,6 +74,12 @@ export function planRestore(footprints: Footprint[]): RestorePlan {
     if (first.target === "status") {
       if (first.before === null || same(first.before, last.after)) settled.push(...ids);
       else ops.push({ id: `status:${first.cardId}`, kind: "status", cardId: first.cardId, to: first.before, expect: last.after ?? "", footprints: ids });
+      continue;
+    }
+    if (first.target.startsWith("tag:")) {
+      const tag = first.target.slice(4);
+      if (first.before === last.after || (first.before !== "on" && first.before !== "off")) settled.push(...ids);
+      else ops.push({ id: `tag:${first.cardId}:${tag}`, kind: "tag", cardId: first.cardId, tag, to: first.before, expect: last.after === "on" ? "on" : "off", footprints: ids });
       continue;
     }
     const commentId = first.target;

@@ -53,6 +53,8 @@ export interface Snapshot {
   inLiveWork(projectId: string, cardId: string): boolean;
   // A card's status as last synced.
   cardStatus(projectId: string, cardId: string): string | null;
+  // Whether a card has a tag: as last synced, or put on by factory since.
+  cardTagged(projectId: string, cardId: string, tag: string): boolean;
   work(id: string): Work | null;
 }
 
@@ -146,25 +148,44 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       // Checked by the runner already; checked again here, since this is what writes works.
       const v = validateWorkCreation(p.output, p.cards.map((c) => c.id));
       if (!v.ok) return [];
-      return [{ kind: "createWorks", projectId: e.projectId, runId: e.runId, output: v.value, cards: p.cards }];
+      const acts: Action[] = [{ kind: "createWorks", projectId: e.projectId, runId: e.runId, output: v.value, cards: p.cards }];
+      // Cards grouping couldn't take for lack of information get the tag and a comment saying what's missing.
+      const tag = snap.settings(e.projectId)?.triage.needsInfoTag.trim();
+      const lacking = v.value.needs_human.flatMap((n) => n.card_ids.map((id) => ({ id, question: n.question })));
+      if (tag && lacking.length) {
+        acts.push({
+          kind: "enqueue",
+          job: { projectId: e.projectId, type: "tracker.needs-info", maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.needs-info:${e.seq}`, payload: { tag, cards: lacking }, createdByEvent: e.seq },
+        });
+      }
+      return acts;
     }
 
     // A new work's cards that came from triage move to "ready for ai".
+    // A new work's cards that came from triage move to "ready for ai"; a "needs more info" tag comes off its cards.
     case "work.created": {
       const w = e.workId ? snap.work(e.workId) : null;
       const settings = w ? snap.settings(w.projectId) : null;
-      if (!w || !settings?.statuses["ready for ai"]) return [];
+      if (!w || !settings) return [];
+      const acts: Action[] = [];
       const fromTriage = w.cards.some((c) => {
         const status = snap.cardStatus(w.projectId, c.cardId);
         return status !== null && isTriage(settings, status);
       });
-      if (!fromTriage) return [];
-      return [
-        {
+      if (fromTriage && settings.statuses["ready for ai"]) {
+        acts.push({
           kind: "enqueue",
           job: { projectId: w.projectId, type: "tracker.move", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.move:${w.id}:ready for ai`, payload: { to: "ready for ai" }, createdByEvent: e.seq },
-        },
-      ];
+        });
+      }
+      const tag = settings.triage.needsInfoTag.trim();
+      if (tag && w.cards.some((c) => snap.cardTagged(w.projectId, c.cardId, tag))) {
+        acts.push({
+          kind: "enqueue",
+          job: { projectId: w.projectId, type: "tracker.untag", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.untag:${w.id}`, payload: { tag }, createdByEvent: e.seq },
+        });
+      }
+      return acts;
     }
 
     case "work.go_requested": {
@@ -268,6 +289,9 @@ export function dbSnapshot(db: Db): Snapshot {
     job: (id) => db.jobs.get(id),
     inLiveWork: (projectId, cardId) => db.cards.get(projectId, cardId)?.workNumber != null,
     cardStatus: (projectId, cardId) => db.cards.get(projectId, cardId)?.status ?? null,
+    cardTagged: (projectId, cardId, tag) =>
+      ((db.cards.raw(projectId, cardId)?.tags ?? []) as { name: string }[]).some((t) => t.name.toLowerCase() === tag.toLowerCase()) ||
+      db.footprints.tagged(projectId, cardId, tag),
     work: (id) => db.works.get(id),
   };
 }

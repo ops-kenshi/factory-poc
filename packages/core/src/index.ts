@@ -4,6 +4,7 @@ export * from "./client.ts";
 export * from "./code-version.ts";
 export * from "./config.ts";
 export * from "./emitter.ts";
+export * from "./footprints.ts";
 export * from "./repo-input.ts";
 export * from "./settings.ts";
 export * from "./statuses.ts";

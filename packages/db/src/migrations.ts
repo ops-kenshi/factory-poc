@@ -180,4 +180,33 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX artifacts_work ON artifacts(work_id, kind, created_at);
   `,
+  // 4: footprints (what factory changed on ClickUp, in order) and snapshots (points in them to restore to).
+  `
+  CREATE TABLE footprints(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    card_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    target TEXT NOT NULL,
+    before_json TEXT,
+    after_json TEXT,
+    work_id TEXT,
+    job_id TEXT,
+    run_id TEXT,
+    at INTEGER NOT NULL,
+    undone_at INTEGER
+  );
+  CREATE INDEX footprints_project ON footprints(project_id, seq);
+  CREATE TABLE snapshots(
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    auto INTEGER NOT NULL DEFAULT 0,
+    work_id TEXT,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX snapshots_project ON snapshots(project_id, seq);
+  `,
 ];

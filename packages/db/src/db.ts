@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { cardsRepo } from "./cards.ts";
 import { cursorsRepo } from "./cursors.ts";
 import { eventsRepo } from "./events.ts";
+import { footprintsRepo } from "./footprints.ts";
 import { jobsRepo } from "./jobs.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { projectsRepo } from "./projects.ts";
@@ -47,6 +48,7 @@ export function openDb(path: string) {
     works: worksRepo(sqlite),
     jobs: jobsRepo(sqlite),
     timers: timersRepo(sqlite),
+    footprints: footprintsRepo(sqlite),
   };
 }
 

@@ -1,0 +1,170 @@
+// Work creation end to end: a sync finds ready-for-ai cards, the dispatcher queues the job, the runner starts it
+// through a fake launcher, "Claude" answers, and works appear. Also the retry with the errors, and the budget.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { type AgentSpec, type Launcher, readExitCode } from "@factory/agent";
+import { connect } from "@factory/clickup";
+import type { Card, Project, Work } from "@factory/core";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Daemon, startDaemon } from "./daemon.ts";
+
+const task = (id: string, status: string, updated: number) => ({
+  id,
+  name: `Card ${id}`,
+  url: `https://app.clickup.com/t/${id}`,
+  tags: [],
+  list: { id: "L1" },
+  status: { status, type: "custom" },
+  date_updated: String(updated),
+  markdown_description: `Do ${id}.`,
+  assignees: [{ username: "someone" }],
+});
+let tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000), task("c", "to do", 3_000)];
+const fakeFetch = async (url: string) => {
+  const u = new URL(url);
+  if (u.pathname.endsWith("/folder/F1/list")) return Response.json({ lists: [{ id: "L1" }] });
+  if (u.pathname.endsWith("/list/L1/task")) return Response.json({ tasks });
+  return new Response("not found", { status: 404 });
+};
+
+const started: AgentSpec[] = [];
+const launcher: Launcher = {
+  async start(spec) {
+    mkdirSync(spec.dir, { recursive: true });
+    started.push(spec);
+    return { tmuxSession: spec.session };
+  },
+  state: (dir) => {
+    const code = readExitCode(dir);
+    return code === null ? { state: "running" } : { state: "exited", exitCode: code };
+  },
+  kill: () => {},
+};
+// What "Claude" answers for a started run.
+const answer = (spec: AgentSpec, output: unknown, exitCode = 0) => {
+  writeFileSync(join(spec.dir, "events.jsonl"), `${JSON.stringify({ type: "result", is_error: false, result: "", structured_output: output, total_cost_usd: 0.002 })}\n`);
+  writeFileSync(join(spec.dir, "exit_code"), String(exitCode));
+};
+const good = {
+  version: 1,
+  works: [{ key: "w1", title: "Do a", summary: "Does a.", rationale: "One card.", cards: [{ id: "a", part: null }] }],
+  ignored: [],
+  needs_human: [{ card_ids: ["b"], question: "Which page?" }],
+};
+
+let home: string;
+let daemon: Daemon;
+const api = (path: string, init: RequestInit = {}) =>
+  daemon.fetch(new Request(`http://factory.test${path}`, { ...init, headers: { authorization: `Bearer ${daemon.secret}`, "content-type": "application/json" } }));
+const read = async <T>(res: Response | Promise<Response>) => (await (await res).json()) as T;
+const settle = () => Bun.sleep(30);
+
+beforeEach(() => {
+  tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000), task("c", "to do", 3_000)];
+  started.length = 0;
+  home = mkdtempSync(join(tmpdir(), "factory-flow-"));
+  daemon = startDaemon(
+    { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
+    { clickup: async () => connect("pk_test", fakeFetch), listen: false, loop: false, launcher },
+  );
+});
+afterEach(() => {
+  daemon.stop();
+  rmSync(home, { recursive: true, force: true });
+});
+
+async function project(): Promise<Project> {
+  const p = await read<Project>(
+    api("/projects", {
+      method: "POST",
+      body: JSON.stringify({ name: "atlas", repoPath: home, settings: { clickup: { folderId: "F1" }, statuses: { "ready for ai": "ready for ai" } } }),
+    }),
+  );
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  await settle();
+  return p;
+}
+
+test("a sync with ready cards runs work creation once, and its answer becomes works and triage", async () => {
+  const p = await project();
+  expect(started).toHaveLength(1);
+  const spec = started[0]!;
+  expect(spec.prompt).toContain('<card id="a">');
+  expect(spec.prompt).toContain('<card id="b">');
+  expect(spec.prompt).not.toContain('<card id="c">');
+  // People on a card aren't sent.
+  expect(spec.prompt).not.toContain("someone");
+  expect(spec.claude.tools).toBe("");
+  expect(JSON.parse(spec.claude.jsonSchema!).type).toBe("object");
+
+  // Another sync of the same cards doesn't queue a second job.
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  await settle();
+  expect(started).toHaveLength(1);
+
+  answer(spec, good);
+  daemon.tick();
+  await settle();
+  const works = await read<Work[]>(api(`/projects/${p.id}/works`));
+  expect(works).toHaveLength(1);
+  expect(works[0]).toMatchObject({ number: 1, title: "Do a", status: "pending", cards: [{ cardId: "a", part: null }] });
+  const cards = await read<Card[]>(api(`/projects/${p.id}/cards`));
+  expect(cards.find((c) => c.id === "a")!.workNumber).toBe(1);
+  expect(cards.find((c) => c.id === "b")).toMatchObject({ triage: "needs_human", triageNote: "Which page?" });
+  const [job] = await read<{ state: string; runs: { outcome: string; costUsd: number }[] }[]>(api(`/projects/${p.id}/jobs`));
+  expect(job).toMatchObject({ state: "succeeded", runs: [{ outcome: "succeeded", costUsd: 0.002 }] });
+
+  // Nothing left to group: no new job. A regroup includes the triaged card.
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  await settle();
+  expect(started).toHaveLength(1);
+  expect((await api(`/projects/${p.id}/regroup`, { method: "POST" })).status).toBe(202);
+  await settle();
+  expect(started).toHaveLength(2);
+  expect(started[1]!.prompt).toContain('<card id="b">');
+  expect(started[1]!.prompt).toContain("WO-1 “Do a”");
+});
+
+test("a bad answer is retried with its problems; after the budget the job fails", async () => {
+  const p = await project();
+  answer(started[0]!, { ...good, needs_human: [] });
+  daemon.tick();
+  await settle();
+  let [job] = await read<{ id: string; state: string; lastError: string }[]>(api(`/projects/${p.id}/jobs`));
+  expect(job!.state).toBe("waiting");
+  expect(job!.lastError).toContain("card b is missing");
+
+  // The retry timer comes due.
+  daemon.db.sqlite.run("UPDATE timers SET fire_at = 0");
+  daemon.tick();
+  await settle();
+  expect(started).toHaveLength(2);
+  expect(started[1]!.prompt).toContain("Your last answer had problems");
+  expect(started[1]!.prompt).toContain("card b is missing");
+
+  answer(started[1]!, "nonsense", 1);
+  daemon.tick();
+  await settle();
+  [job] = await read<{ id: string; state: string; lastError: string }[]>(api(`/projects/${p.id}/jobs`));
+  expect(job!.state).toBe("failed");
+  expect(await read<Work[]>(api(`/projects/${p.id}/works`))).toEqual([]);
+
+  // A retry asked for gets a fresh budget.
+  expect((await api(`/jobs/${job!.id}/retry`, { method: "POST" })).status).toBe(202);
+  await settle();
+  expect(started).toHaveLength(3);
+});
+
+test("a run whose session vanished is lost and retried", async () => {
+  const p = await project();
+  launcher.state = () => ({ state: "lost" });
+  daemon.tick();
+  await settle();
+  const [job] = await read<{ state: string; runs: { outcome: string }[] }[]>(api(`/projects/${p.id}/jobs`));
+  expect(job).toMatchObject({ state: "waiting", runs: [{ outcome: "lost" }] });
+  launcher.state = (dir) => {
+    const code = readExitCode(dir);
+    return code === null ? { state: "running" } : { state: "exited", exitCode: code };
+  };
+});

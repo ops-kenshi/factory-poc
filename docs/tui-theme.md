@@ -150,19 +150,20 @@ The top of a detail panel says what's selected, like lazygit's PR header:
 
 Every popup uses the same box: pick lists, questions, the client's approval (commands, and a host-pushed update after them), forms.
 
-- **The box:** a left and a right border only (`▕ … ▏`), green, or amber for a question or confirmation. Its title is its first row, bold. Its keys are a dim, right-aligned last row.
+- **The box:** a rounded border, green, or amber for a question or confirmation. Its title is bold on the top border at the left (`╭─ Title ───╮`); a browser's folder is dim at the right end of the same border. Its keys are a dim, right-aligned last row inside. (Cards' left-and-right-only box, `▕ … ▏`, is for its settings tab; factory's popups don't use it.)
 - **Marks:**
   - `▶`: the cursor in a menu or pick list. That row is bold in the border's colour with no background, and the other rows are indented the same width so the labels line up.
   - ` · current`: dim, after what's current where the cursor isn't on it.
   - `❯`: the default.
 - **Screen keys are off while a popup is up**, apart from quit.
-- **Folder browser** (`Modals.browse`), like yazi: one popup nearly as wide as the screen with three columns, the parent folder (the one you're in bold), the folder you're in (`▶` on the cursor, `./` first for picking the folder itself, repos marked dim `git`), and a preview of the folder under the cursor (its folders, its files dim, `git repo · <branch>` in green). The folder you're in is dim at the right end of the title row. Keys: `j/k` move, `l` in, `h` up (the cursor lands on the folder you came from), `enter` pick, `/` filter, `.` dot folders, `~` home, `t` type a path.
+- **Folder browser** (`Modals.browse`), like yazi: one popup nearly as wide as the screen with three columns, the parent folder (the one you're in bold), the folder you're in (`▶` on the cursor, `./` first for picking the folder itself, repos marked dim `git`), and a preview of the folder under the cursor (its folders, its files dim, `git repo · <branch>` in green). The folder you're in is dim at the right end of the top border. Keys: `j/k` move, `l` in, `h` up (the cursor lands on the folder you came from), `enter` pick, `/` filter, `.` dot folders, `~` home, `t` type a path.
 
   ```
-  ▕ Listen on which address?          ▏
-  ▕ ▶ 192.168.1.20   en0              ▏
-  ▕   127.0.0.1      this machine only ▏
-  ▕            j/k move · enter pick  ▏
+  ╭─ Listen on which address? ────────╮
+  │ ▶ 192.168.1.20   en0              │
+  │   127.0.0.1      this machine only │
+  │            j/k move · enter pick  │
+  ╰───────────────────────────────────╯
   ```
 
 **Plain CLI prompts** that run before a TUI starts, such as `just start`'s picker, follow the same marks: `▶` on the cursor row, bold green, the other rows indented, and a dim keys line. They print in the terminal's own colours and leave a one-line summary of the answer behind.

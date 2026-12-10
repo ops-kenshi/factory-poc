@@ -156,7 +156,9 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
   - ` · current`: dim, after what's current where the cursor isn't on it.
   - `❯`: the default.
 - **Screen keys are off while a popup is up**, apart from quit.
-- **Folder browser** (`Modals.browse`), like yazi: one popup nearly as wide as the screen with three columns, the parent folder (the one you're in bold), the folder you're in (`▶` on the cursor, `./` first for picking the folder itself, repos marked dim `git`), and a preview of the folder under the cursor (its folders, its files dim, `git repo · <branch>` in green). The folder you're in is dim at the right end of the top border. Keys: `j/k` move, `l` in, `h` up (the cursor lands on the folder you came from), `enter` pick, `/` filter, `.` dot folders, `~` home, `t` type a path.
+- **Tree browser** (`Modals.tree`), like yazi, for anything picked from a hierarchy: one popup nearly as wide as the screen with three columns, the parent level (where you are bold), the level you're in (`▶` on the cursor), and a preview of the item under the cursor. Where you are is dim at the right end of the top border. A row's tag (`git`, `2 lists`) is dim at the column's right edge, not after the name. Keys: `j/k` move, `l` in, `h` up (the cursor lands on where you came from), `enter` pick (or in, for what can't be picked), `/` filter. Levels that load show `loading…` until they come.
+  - **Folders** (`Modals.browse`): `./` first for picking the folder you're in, repos tagged `git`, a preview of the folder's folders, its files dim, and `git repo · <branch>` in green; `.` dot folders, `~` home, `t` type a path.
+  - **ClickUp** (onboarding): workspaces › spaces › folders, starting inside the workspace when there's one; folders tagged with their list count, previewing their lists.
 
   ```
   ╭─ Listen on which address? ────────╮

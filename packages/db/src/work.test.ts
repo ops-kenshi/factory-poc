@@ -17,14 +17,17 @@ test("candidates leave out cards in a live work and cards triaged as they are", 
   db.cards.upsert(pid, task("d", "to do", 4));
   db.works.create(pid, { title: "W", summary: "s", rationale: "", cards: [{ cardId: "a", part: null }], contextSnapshot: "" });
   db.cards.setTriage(pid, "b", "needs_human", "Which page?", 2);
-  expect(db.cards.candidates(pid, "ready for ai").map((c) => c.id)).toEqual(["c"]);
-  expect(db.cards.candidates(pid, "ready for ai", { includeTriaged: true }).map((c) => c.id)).toEqual(["b", "c"]);
+  expect(db.cards.candidates(pid, ["ready for ai"]).map((c) => c.id)).toEqual(["c"]);
+  expect(db.cards.candidates(pid, ["ready for ai"], { includeTriaged: true }).map((c) => c.id)).toEqual(["b", "c"]);
   expect(db.cards.get(pid, "b")).toMatchObject({ triage: "needs_human", triageNote: "Which page?", workNumber: null });
   expect(db.cards.get(pid, "a")!.workNumber).toBe(1);
   // A change to the card ends its triage.
   db.cards.upsert(pid, task("b", "ready for ai", 5));
   expect(db.cards.get(pid, "b")!.triage).toBeNull();
-  expect(db.cards.candidates(pid, "ready for ai").map((c) => c.id)).toEqual(["c", "b"]);
+  expect(db.cards.candidates(pid, ["ready for ai"]).map((c) => c.id)).toEqual(["c", "b"]);
+  // Several statuses: triage ones too.
+  expect(db.cards.candidates(pid, ["To Do", "ready for ai"]).map((c) => c.id)).toEqual(["c", "d", "b"]);
+  expect(db.cards.candidates(pid, [])).toEqual([]);
 });
 
 test("works are numbered per project and keep their cards", () => {

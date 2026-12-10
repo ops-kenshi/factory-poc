@@ -21,8 +21,14 @@ const task = (id: string, status: string, updated: number) => ({
   assignees: [{ username: "someone" }],
 });
 let tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000), task("c", "to do", 3_000)];
-const fakeFetch = async (url: string) => {
+// Status moves factory makes: [card id, status].
+const moved: [string, string][] = [];
+const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
+  if (init?.method === "PUT") {
+    moved.push([u.pathname.split("/").at(-1)!, JSON.parse(String(init.body)).status]);
+    return Response.json({});
+  }
   if (u.pathname.endsWith("/folder/F1/list")) return Response.json({ lists: [{ id: "L1" }] });
   if (u.pathname.endsWith("/list/L1/task")) return Response.json({ tasks });
   return new Response("not found", { status: 404 });
@@ -63,6 +69,7 @@ const settle = () => Bun.sleep(30);
 beforeEach(() => {
   tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000), task("c", "to do", 3_000)];
   started.length = 0;
+  moved.length = 0;
   home = mkdtempSync(join(tmpdir(), "factory-flow-"));
   daemon = startDaemon(
     { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
@@ -74,11 +81,11 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function project(): Promise<Project> {
+async function project(triage: string[] = []): Promise<Project> {
   const p = await read<Project>(
     api("/projects", {
       method: "POST",
-      body: JSON.stringify({ name: "atlas", repoPath: home, settings: { clickup: { folderId: "F1" }, statuses: { "ready for ai": "ready for ai" } } }),
+      body: JSON.stringify({ name: "atlas", repoPath: home, settings: { clickup: { folderId: "F1" }, statuses: { "ready for ai": "ready for ai" }, triage: { statuses: triage } } }),
     }),
   );
   await api(`/projects/${p.id}/sync`, { method: "POST" });
@@ -167,4 +174,29 @@ test("a run whose session vanished is lost and retried", async () => {
     const code = readExitCode(dir);
     return code === null ? { state: "running" } : { state: "exited", exitCode: code };
   };
+});
+
+test("cards in a triage status are grouped too, and those put in a work move to ready for ai", async () => {
+  const p = await project(["To Do"]);
+  expect(started).toHaveLength(1);
+  const spec = started[0]!;
+  expect(spec.prompt).toContain('<card id="c">');
+  answer(spec, {
+    version: 1,
+    works: [
+      { key: "w1", title: "Do c", summary: "Does c.", rationale: "From triage.", cards: [{ id: "c", part: null }] },
+      { key: "w2", title: "Do a", summary: "Does a.", rationale: "Moved by hand.", cards: [{ id: "a", part: null }] },
+    ],
+    ignored: [{ card_id: "b", reason: "Not code." }],
+    needs_human: [],
+  });
+  for (let i = 0; i < 4; i++) {
+    daemon.tick();
+    await settle();
+  }
+  expect(await read<Work[]>(api(`/projects/${p.id}/works`))).toHaveLength(2);
+  // Only the triage card moves; the one already in ready for ai and the ignored one stay.
+  expect(moved).toEqual([["c", "ready for ai"]]);
+  const jobs = await read<{ type: string; state: string }[]>(api(`/projects/${p.id}/jobs`));
+  expect(jobs.filter((j) => j.type === "tracker.move")).toEqual([expect.objectContaining({ state: "succeeded" })]);
 });

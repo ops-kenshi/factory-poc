@@ -38,7 +38,9 @@ const job = (o: Partial<Job>): Job => ({
 
 const work = (o: Partial<Work> = {}) => ({ id: "w", projectId: "p", number: 3, status: "active", cards: [], stages: [], ...o }) as Work;
 
-function snap(o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null } = {}): Snapshot {
+function snap(
+  o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null; status?: Record<string, string> } = {},
+): Snapshot {
   const s = defaultSettings();
   s.statuses["ready for ai"] = "ready for ai";
   return {
@@ -48,8 +50,20 @@ function snap(o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job
     job: () => o.job ?? null,
     inLiveWork: () => o.inWork ?? false,
     work: () => o.work ?? null,
+    cardStatus: (_p, id) => o.status?.[id] ?? null,
   };
 }
+
+test("a new work with cards from triage moves them to ready for ai; one without stays as it is", () => {
+  const s = defaultSettings();
+  s.statuses["ready for ai"] = "ready for ai";
+  s.triage.statuses = ["to do", "Backlog"];
+  const w = work({ status: "pending", cards: [{ cardId: "a", part: null }, { cardId: "b", part: null }] as Work["cards"] });
+  const created = event("work.created", { workId: "w" });
+  const [a] = rules(created, snap({ settings: s, work: w, status: { a: "ready for ai", b: "backlog" } }));
+  expect(a).toMatchObject({ kind: "enqueue", job: { type: "tracker.move", workId: "w", payload: { to: "ready for ai" }, dedupeKey: "tracker.move:w:ready for ai" } });
+  expect(rules(created, snap({ settings: s, work: w, status: { a: "ready for ai", b: "ready for ai" } }))).toEqual([]);
+});
 
 test("a finished sync queues work creation for the candidates, keyed by the cards as they are", () => {
   const [a] = rules(event("sync.finished"), snap());

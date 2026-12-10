@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { connect } from "@factory/clickup";
-import type { Card, FactoryEvent, Project, Settings, SyncResult, SyncState } from "@factory/core";
+import { type Card, codeVersion, type FactoryEvent, type Project, type Settings, type SyncResult, type SyncState } from "@factory/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -63,6 +63,8 @@ async function createProject(): Promise<Project> {
 
 test("health is open, everything else needs the secret", async () => {
   expect((await raw("/health")).status).toBe(200);
+  // The code it loaded, for the TUI to compare with the checkout's.
+  expect((await read<{ code: string }>(raw("/health"))).code).toBe(codeVersion());
   expect((await raw("/projects")).status).toBe(401);
   expect((await raw("/projects", { headers: { authorization: "Bearer wrong" } })).status).toBe(401);
   expect((await api("/nope")).status).toBe(404);

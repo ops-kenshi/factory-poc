@@ -3,11 +3,11 @@
 //   bun packages/clickup/src/cli.ts browse                      workspaces
 //   bun packages/clickup/src/cli.ts browse <team>               spaces
 //   bun packages/clickup/src/cli.ts browse <team> <space>       folders and their lists
-//   bun packages/clickup/src/cli.ts statuses <folder> [--lists a,b]
+//   bun packages/clickup/src/cli.ts statuses <folder> [--lists a,b]   (plus a first guess per step)
 //   bun packages/clickup/src/cli.ts sync <folder> [--lists a,b] [--statuses "a,b"] [--since <ms>] [--markdown]
 //
 // --token-source cards-keychain (default) | factory-keychain | env (FACTORY_CLICKUP_TOKEN)
-import { ROLE_LABELS, ROLES, suggestRoles } from "@factory/core";
+import { guessStatuses, STEPS } from "@factory/core";
 import { connect, readToken, TOKEN_SOURCES, type TokenSource, taskMarkdown } from "./index.ts";
 
 const args = process.argv.slice(2);
@@ -51,12 +51,9 @@ switch (command) {
       console.log(`  ${s.status.padEnd(24)} ${(s.type ?? "").padEnd(7)} ${missing ? `missing in ${missing} list(s)` : ""}`);
     }
     if (r.mismatched) console.log("Warning: the lists don't all have the same statuses.");
-    const roles = suggestRoles(r.statuses);
-    console.log("\nSuggested roles:");
-    for (const role of ROLES) {
-      const m = roles[role];
-      console.log(`  ${ROLE_LABELS[role].padEnd(16)} ${m ? `${m.status} (${m.score.toFixed(2)})` : "-- pick by hand"}`);
-    }
+    const guess = guessStatuses(r.statuses.map((s) => s.status));
+    console.log("\nFirst guess per step (onboarding lets you change it):");
+    for (const step of STEPS) console.log(`  ${step.padEnd(16)} ${guess[step] ?? "-- pick by hand"}`);
     break;
   }
   case "sync": {

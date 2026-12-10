@@ -127,7 +127,11 @@ export const workCreationSchema = z.strictObject({
 export type WorkCreation = z.infer<typeof workCreationSchema>;
 
 // The JSON schema handed to `claude --json-schema`.
-export const workCreationJsonSchema = () => z.toJSONSchema(workCreationSchema);
+// For claude's --json-schema, which refuses zod's default "$schema" (draft 2020-12): draft-7 keywords, no "$schema".
+export const workCreationJsonSchema = (): Record<string, unknown> => {
+  const { $schema: _, ...schema } = z.toJSONSchema(workCreationSchema, { target: "draft-7" });
+  return schema;
+};
 
 // Checks an output against the cards it was given: every id known, every card placed exactly once overall (or split
 // with a part in each work), no work empty. Returns the output or the list of problems.

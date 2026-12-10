@@ -158,7 +158,9 @@ export class Modals {
     }
     this.below.visible = !!detail;
     const left = Math.max(0, Math.floor((this.renderer.width - this.boxWidth) / 2));
-    const top = Math.max(0, Math.floor((this.renderer.height - height - below) / 3));
+    // Placed by its own height (a third of the way down, as every popup), so it stays put while the detail box under
+    // it changes height from row to row; moved up only when that box wouldn't fit below.
+    const top = Math.max(0, Math.min(Math.floor((this.renderer.height - height) / 3), this.renderer.height - height - below));
     Object.assign(this.popup.node, { left, top });
     Object.assign(this.below.node, { left, top: top + height });
   }

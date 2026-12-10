@@ -188,6 +188,29 @@ Lazygit's, so the look and the hands agree:
 | `/` / `esc` | filter / clear |
 | `q` | quit |
 
+## Snapshot screen (`<alias> snapshot`)
+
+What factory changed on ClickUp for a project, like `git log --decorate`:
+
+```
+╭ [1]─Project ─────────────────────────────────────────────────────────╮╭ [0]─Footprint ───────────────────────────────╮
+│ meridian → Testing - Software Factory  ~/dev/meridian                ││ Before any footprint                         │
+╰──────────────────────────────────────────────────────────────────────╯│                                              │
+╭ [2]─Footprints ──────────────────────────────────────────────────────╮│ A snapshot here undoes everything factory    │
+│ 5s   WO-1 [PROJ-1] Add SSO button · status ai working → review     – ││ has changed on ClickUp for this project.     │
+│ 5s   WO-1 [PROJ-1] Add SSO button · comment + “Pull request for W… – ││                                              │
+│ 5s   WO-1 [PROJ-2] Fix the CSV export · status to do → ai working  • ││ Snapshots  clean                             │
+│ 5s   WO-1 [PROJ-1] Add SSO button · status ready for ai → ai work… – ││                                              │
+│ 5s   WO-1 [PROJ-1] Add SSO button · status to d…  ◆ before go WO-1 – ││                                              │
+│      start: before any footprint                           ◆ clean · ││                                              │
+│                                                                      ││                                              │
+```
+
+- **Rows:** one per footprint, newest first: the time column, `WO-n`, the card, the kind (`status`, `comment +` for one factory wrote, `comment ~` for one it edited), and the change. The mark is a green `•` while the change is still in ClickUp and a dim `–` once a restore undid it. The last row, `start`, stands for "before any footprint".
+- **Snapshots** are tags on the row they sit at, at the row's right: `◆ name`, bold green for yours and dim for the automatic `before go WO-n`.
+- **Keys:** `t` tags the row under the cursor, `r` restores the snapshot on or below it, `d` deletes a tag, `enter`/`l` the detail, `1` the project (`enter` switches).
+- **Restore** goes through popups: the final diff (`N footprints → M requests`, one line per request, `?` and amber for a change someone made since), then an amber question for each of those with **Keep theirs** as the default, then a last confirm (default **Not now**), then what happened: restored, kept, already as it was, failed (red).
+
 ## Where things stand
 
 The kit is `packages/tui-kit`:

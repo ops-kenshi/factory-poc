@@ -51,3 +51,12 @@ test("each card and comment gets its own operation, in any order of footprints",
   expect(plan.ops.map((o) => o.id).sort()).toEqual(["delete:c1", "status:a", "status:b"]);
   expect(plan.ops.find((o) => o.id === "status:a")).toMatchObject({ to: "to do", expect: "review" });
 });
+
+test("a tag factory added is taken off; added and removed again needs no request", () => {
+  const add = fp("a", "tag.add", "tag:needs more info", "off", "on");
+  expect(planRestore([add]).ops).toEqual([{ id: "tag:a:needs more info", kind: "tag", cardId: "a", tag: "needs more info", to: "off", expect: "on", footprints: [add.id] }]);
+  const off = fp("a", "tag.remove", "tag:needs more info", "on", "off");
+  expect(planRestore([add, off])).toMatchObject({ ops: [], settled: [add.id, off.id] });
+  // A tag factory took off goes back on.
+  expect(planRestore([fp("b", "tag.remove", "tag:x", "on", "off")]).ops[0]).toMatchObject({ kind: "tag", to: "on", expect: "off" });
+});

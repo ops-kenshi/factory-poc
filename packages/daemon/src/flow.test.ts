@@ -13,7 +13,7 @@ const task = (id: string, status: string, updated: number) => ({
   id,
   name: `Card ${id}`,
   url: `https://app.clickup.com/t/${id}`,
-  tags: [],
+  tags: [] as { name: string }[],
   list: { id: "L1" },
   status: { status, type: "custom" },
   date_updated: String(updated),
@@ -23,8 +23,26 @@ const task = (id: string, status: string, updated: number) => ({
 let tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000), task("c", "to do", 3_000)];
 // Status moves factory makes: [card id, status].
 const moved: [string, string][] = [];
+// Comments per card.
+const comments = new Map<string, string[]>();
 const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
+  const tag = u.pathname.match(/\/task\/(\w+)\/tag\/([^/]+)$/);
+  if (tag) {
+    const t = tasks.find((x) => x.id === tag[1])!;
+    const name = decodeURIComponent(tag[2]!);
+    t.tags = init?.method === "DELETE" ? t.tags.filter((x) => x.name !== name) : [...t.tags.filter((x) => x.name !== name), { name }];
+    return Response.json({});
+  }
+  const comment = u.pathname.match(/\/task\/(\w+)\/comment$/);
+  if (comment) {
+    const list = comments.get(comment[1]!) ?? [];
+    if (init?.method === "POST") {
+      comments.set(comment[1]!, [...list, JSON.parse(String(init.body)).comment_text]);
+      return Response.json({ id: `c${list.length}` });
+    }
+    return Response.json({ comments: list.map((text, i) => ({ id: `c${i}`, comment_text: text, date: "1" })) });
+  }
   if (init?.method === "PUT") {
     moved.push([u.pathname.split("/").at(-1)!, JSON.parse(String(init.body)).status]);
     return Response.json({});
@@ -72,6 +90,7 @@ beforeEach(() => {
   tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000), task("c", "to do", 3_000)];
   started.length = 0;
   moved.length = 0;
+  comments.clear();
   home = mkdtempSync(join(tmpdir(), "factory-flow-"));
   daemon = startDaemon(
     { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
@@ -121,8 +140,16 @@ test("a sync with ready cards runs work creation once, and its answer becomes wo
   const cards = await read<Card[]>(api(`/projects/${p.id}/cards`));
   expect(cards.find((c) => c.id === "a")!.workNumber).toBe(1);
   expect(cards.find((c) => c.id === "b")).toMatchObject({ triage: "needs_human", triageNote: "Which page?" });
-  const [job] = await read<{ state: string; runs: { outcome: string; costUsd: number }[] }[]>(api(`/projects/${p.id}/jobs`));
-  expect(job).toMatchObject({ state: "succeeded", runs: [{ outcome: "succeeded", costUsd: 0.002 }] });
+  const jobs = await read<{ type: string; state: string; runs: { outcome: string; costUsd: number }[] }[]>(api(`/projects/${p.id}/jobs`));
+  expect(jobs.find((j) => j.type === "work-creation")).toMatchObject({ state: "succeeded", runs: [{ outcome: "succeeded", costUsd: 0.002 }] });
+
+  // The card lacking information is tagged, with a comment from factory saying what's missing.
+  expect(jobs.find((j) => j.type === "tracker.needs-info")).toMatchObject({ state: "succeeded" });
+  expect(tasks.find((t) => t.id === "b")!.tags).toEqual([{ name: "needs more info" }]);
+  expect(comments.get("b")).toHaveLength(1);
+  expect(comments.get("b")![0]).toStartWith("[factory]");
+  expect(comments.get("b")![0]).toContain("- Which page?");
+  expect(comments.has("a")).toBe(false);
 
   // Nothing left to group: no new job. A regroup includes the triaged card.
   await api(`/projects/${p.id}/sync`, { method: "POST" });
@@ -133,6 +160,25 @@ test("a sync with ready cards runs work creation once, and its answer becomes wo
   expect(started).toHaveLength(2);
   expect(started[1]!.prompt).toContain('<card id="b">');
   expect(started[1]!.prompt).toContain("WO-1 “Do a”");
+
+  // This time b goes into a work: the tag comes off; the comment stays.
+  answer(started[1]!, { version: 1, works: [{ key: "w2", title: "Do b", summary: "Does b.", rationale: "", cards: [{ id: "b", part: null }] }], ignored: [], needs_human: [] });
+  daemon.tick();
+  await settle();
+  expect(tasks.find((t) => t.id === "b")!.tags).toEqual([]);
+  expect(comments.get("b")).toHaveLength(1);
+});
+
+test("with the needs-info tag set to empty, a card lacking information gets no tag and no comment", async () => {
+  const p = await project();
+  await api(`/projects/${p.id}/settings`, { method: "PATCH", body: JSON.stringify({ triage: { statuses: [], needsInfoTag: "" } }) });
+  answer(started[0]!, good);
+  daemon.tick();
+  await settle();
+  const jobs = await read<{ type: string }[]>(api(`/projects/${p.id}/jobs`));
+  expect(jobs.map((j) => j.type)).not.toContain("tracker.needs-info");
+  expect(tasks.find((t) => t.id === "b")!.tags).toEqual([]);
+  expect(comments.size).toBe(0);
 });
 
 test("a bad answer is retried with its problems; after the budget the job fails", async () => {

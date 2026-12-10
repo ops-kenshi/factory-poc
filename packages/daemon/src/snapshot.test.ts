@@ -13,12 +13,23 @@ import { tracked } from "./footprints.ts";
 let statuses: Map<string, string>;
 let comments: Map<string, { card: string; text: string }>;
 let writes: string[];
+let tags: Map<string, Set<string>>;
 const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
   const method = init?.method ?? "GET";
   const body = init?.body ? JSON.parse(String(init.body)) : {};
-  let m = u.pathname.match(/\/task\/(\w+)$/);
-  if (m && method === "GET") return Response.json({ id: m[1], status: { status: statuses.get(m[1]!) } });
+  let m = u.pathname.match(/\/task\/(\w+)\/tag\/([^/]+)$/);
+  if (m) {
+    const set = tags.get(m[1]!) ?? new Set<string>();
+    const name = decodeURIComponent(m[2]!);
+    if (method === "DELETE") set.delete(name);
+    else set.add(name);
+    tags.set(m[1]!, set);
+    writes.push(`tag ${method === "DELETE" ? "-" : "+"} ${m[1]} ${name}`);
+    return Response.json({});
+  }
+  m = u.pathname.match(/\/task\/(\w+)$/);
+  if (m && method === "GET") return Response.json({ id: m[1], status: { status: statuses.get(m[1]!) }, tags: [...(tags.get(m[1]!) ?? [])].map((name) => ({ name })) });
   if (m && method === "PUT") {
     statuses.set(m[1]!, body.status);
     writes.push(`status ${m[1]} ${body.status}`);
@@ -61,6 +72,7 @@ beforeEach(async () => {
   ]);
   comments = new Map([["9", { card: "a", text: "someone's note" }]]);
   writes = [];
+  tags = new Map();
   home = mkdtempSync(join(tmpdir(), "factory-snap-"));
   daemon = startDaemon(
     { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
@@ -131,4 +143,23 @@ test("snapshots can be made at any footprint and removed", async () => {
   expect(plan.checks).toEqual([expect.objectContaining({ id: "status:a", to: "ai working", state: "ok" })]);
   expect((await api(`/snapshots/${s.id}`, { method: "DELETE" })).status).toBe(200);
   expect(await read<unknown[]>(api(`/projects/${project.id}/snapshots`))).toEqual([]);
+});
+
+test("a restore takes off a tag factory put on; one someone already took off needs no request", async () => {
+  const snap = await read<SnapshotTag>(post(`/projects/${project.id}/snapshots`, { name: "clean" }));
+  const cu = tracked(connect("pk_test", fakeFetch as never).api, daemon.db, { projectId: project.id });
+  expect(await cu.addTag("a", "needs more info")).toBe(true);
+  expect(await cu.addTag("a", "needs more info")).toBe(false);
+  await cu.addTag("b", "needs more info");
+  // Someone takes b's tag off by hand.
+  tags.get("b")!.delete("needs more info");
+
+  writes = [];
+  const plan = await read<RestorePreview>(post(`/snapshots/${snap.id}/restore/plan`));
+  const byId = Object.fromEntries(plan.checks.map((c) => [c.id, c]));
+  expect(byId["tag:a:needs more info"]).toMatchObject({ kind: "tag", state: "ok", to: "off" });
+  expect(byId["tag:b:needs more info"]).toMatchObject({ state: "done" });
+  expect(await read<RestoreResult>(post(`/snapshots/${snap.id}/restore`, { overwrite: [] }))).toEqual({ applied: ["tag:a:needs more info"], skipped: [], gone: ["tag:b:needs more info"], failed: [] });
+  expect(writes).toEqual(["tag - a needs more info"]);
+  expect([...(tags.get("a") ?? [])]).toEqual([]);
 });

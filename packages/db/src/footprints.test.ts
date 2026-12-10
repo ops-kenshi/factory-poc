@@ -23,3 +23,16 @@ test("footprints keep their order; a snapshot's after() leaves out what's undone
   db.footprints.snapshots.remove(auto.id);
   expect(db.footprints.snapshots.get(auto.id)).toBeNull();
 });
+
+test("tagged: factory's last change to a card's tag, unless undone", () => {
+  const db = openDb(":memory:");
+  const p = db.projects.create({ name: "p", repoPath: "/r" });
+  expect(db.footprints.tagged(p.id, "a", "needs more info")).toBe(false);
+  const add = db.footprints.record({ projectId: p.id, cardId: "a", kind: "tag.add", target: "tag:needs more info", before: "off", after: "on" });
+  expect(db.footprints.tagged(p.id, "a", "Needs More Info")).toBe(true);
+  db.footprints.markUndone([add.id]);
+  expect(db.footprints.tagged(p.id, "a", "needs more info")).toBe(false);
+  db.footprints.record({ projectId: p.id, cardId: "a", kind: "tag.add", target: "tag:needs more info", before: "off", after: "on" });
+  db.footprints.record({ projectId: p.id, cardId: "a", kind: "tag.remove", target: "tag:needs more info", before: "on", after: "off" });
+  expect(db.footprints.tagged(p.id, "a", "needs more info")).toBe(false);
+});

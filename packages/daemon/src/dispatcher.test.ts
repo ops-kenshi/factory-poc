@@ -39,7 +39,7 @@ const job = (o: Partial<Job>): Job => ({
 const work = (o: Partial<Work> = {}) => ({ id: "w", projectId: "p", number: 3, status: "active", cards: [], stages: [], ...o }) as Work;
 
 function snap(
-  o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null; status?: Record<string, string> } = {},
+  o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null; status?: Record<string, string>; tags?: Record<string, string[]> } = {},
 ): Snapshot {
   const s = defaultSettings();
   s.statuses["ready for ai"] = "ready for ai";
@@ -51,6 +51,7 @@ function snap(
     inLiveWork: () => o.inWork ?? false,
     work: () => o.work ?? null,
     cardStatus: (_p, id) => o.status?.[id] ?? null,
+    cardTagged: (_p, id, tag) => (o.tags?.[id] ?? []).includes(tag),
   };
 }
 
@@ -169,4 +170,32 @@ test("a card change marks its live work, but a status move alone doesn't", () =>
   const e = (change: string) => event("card.upserted", { cardId: "c", payload: { change } });
   expect(rules(e("updated"), snap({ inWork: true }))).toEqual([{ kind: "markCardChanged", projectId: "p", cardId: "c" }]);
   expect(rules(e("status"), snap({ inWork: true }))).toEqual([]);
+});
+
+test("cards grouping couldn't take for lack of information get the needs-info job; none when the tag is empty", () => {
+  const cards = [{ id: "a", dateUpdated: 1 }, { id: "b", dateUpdated: 2 }];
+  const output = {
+    version: 1,
+    works: [{ key: "w", title: "T", summary: "S", rationale: "", cards: [{ id: "a", part: null }] }],
+    ignored: [],
+    needs_human: [{ card_ids: ["b"], question: "Which page?" }],
+  };
+  const proposed = event("work_creation.proposed", { payload: { output, cards } });
+  const acts = rules(proposed, snap());
+  expect(acts.map((a) => a.kind)).toEqual(["createWorks", "enqueue"]);
+  expect(acts[1]).toMatchObject({ job: { type: "tracker.needs-info", payload: { tag: "needs more info", cards: [{ id: "b", question: "Which page?" }] } } });
+  const s = defaultSettings();
+  s.triage.needsInfoTag = " ";
+  expect(rules(proposed, snap({ settings: s })).map((a) => a.kind)).toEqual(["createWorks"]);
+});
+
+test("a new work whose card has the needs-info tag queues taking it off", () => {
+  const s = defaultSettings();
+  s.statuses["ready for ai"] = "ready for ai";
+  const w = work({ status: "pending", cards: [{ cardId: "a", part: null }] as Work["cards"] });
+  const created = event("work.created", { workId: "w" });
+  expect(rules(created, snap({ settings: s, work: w, status: { a: "ready for ai" }, tags: { a: ["needs more info"] } }))).toEqual([
+    expect.objectContaining({ kind: "enqueue", job: expect.objectContaining({ type: "tracker.untag", workId: "w", payload: { tag: "needs more info" } }) }),
+  ]);
+  expect(rules(created, snap({ settings: s, work: w, status: { a: "ready for ai" } }))).toEqual([]);
 });

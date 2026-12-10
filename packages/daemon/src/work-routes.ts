@@ -5,7 +5,7 @@
 //   GET   /projects/:id/jobs        recent jobs, each with its runs
 //   POST  /jobs/:id/retry           a failed job, with a fresh budget
 //   GET   /works/:id                the work, its jobs with their runs, and its artifacts (without content)
-//   POST  /works/:id/go             start a pending work: cards to "ai working", worktree, Planning → Testing
+//   POST  /works/:id/go             start a pending work: cards to "ai working", worktree, Planning → Delivery
 //   POST  /works/:id/cancel         stop its runs; the cards stay as they are
 //   POST  /works/:id/retry          retry its failed job
 //   GET   /works/:id/artifacts/:kind  the newest artifact of a kind, with its content
@@ -46,6 +46,7 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
     if (w.status !== "pending") throw new HttpError(409, `WO-${w.number} is ${w.status}, not pending`);
     const s = db.settings.get(w.projectId);
     if (!s.statuses["ai working"]) throw new HttpError(409, "Set the “ai working” status first (settings)");
+    if (!s.statuses["ready for human"]) throw new HttpError(409, "Set the “ready for human” status first (settings)");
     if (!s.agent.testCommand.trim()) throw new HttpError(409, "Set the test command first (settings → Commands)");
     log.append({ kind: "work.go_requested", source: "api", projectId: w.projectId, workId: w.id });
     return json({ ok: true }, 202);

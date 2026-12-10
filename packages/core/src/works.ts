@@ -58,7 +58,7 @@ export interface Work {
   updatedAt: number;
 }
 
-export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "planning", "development", "testing"] as const;
+export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "planning", "development", "testing", "delivery"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 // Agent jobs share the AI pool (one at a time by default); the rest run in the shell pool.
 export const AGENT_JOB_TYPES: readonly string[] = ["work-creation", "planning", "development", "testing"];

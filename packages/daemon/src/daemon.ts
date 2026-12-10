@@ -51,6 +51,8 @@ export interface DaemonDeps {
   launcher?: Launcher;
   // false: no timer loop; tests call `tick` themselves.
   loop?: boolean;
+  // gh's path for Delivery (default: found on PATH; null when it isn't there).
+  gh?: string | null;
 }
 
 export type DaemonConfig = Pick<MachineConfig, "home" | "port" | "tokenSource" | "syncOverlapMs">;
@@ -84,7 +86,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     launcher: deps.launcher ?? defaultLauncher(),
     holder: machineId(p.machineId),
     runsDir: p.runs,
-    handlers: { "work-creation": workCreationHandler(db), ...stageHandlers({ db, clickup, worksDir: p.works }) },
+    handlers: { "work-creation": workCreationHandler(db), ...stageHandlers({ db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh }) },
   });
   // New jobs start without waiting for the next tick.
   const dispatcher = createDispatcher(db, log, {

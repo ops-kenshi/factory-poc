@@ -22,14 +22,23 @@ export const CURSOR = "dispatcher";
 export const AGENT_MAX_ATTEMPTS = 2;
 export const SHELL_MAX_ATTEMPTS = 3;
 // After the worktree is ready, each agent stage queues the next.
-const NEXT: Record<string, StageName | "done"> = { worktree: "planning", planning: "development", development: "testing", testing: "done" };
-const STAGE_JOBS = new Set<string>(["planning", "development", "testing"]);
+const NEXT: Record<string, StageName | "done"> = {
+  worktree: "planning",
+  planning: "development",
+  development: "testing",
+  testing: "delivery",
+  delivery: "done",
+};
+// Jobs that are a stage of the work, and the ones among them that run Claude.
+const STAGE_JOBS = new Set<string>(["planning", "development", "testing", "delivery"]);
+const AGENT_STAGES = new Set<string>(["planning", "development", "testing"]);
 const LABEL: Record<string, string> = {
   "tracker.move": "Moving the cards",
   worktree: "The worktree",
   planning: "Planning",
   development: "Development",
   testing: "Testing",
+  delivery: "Delivery",
 };
 // Waits before retry n (1-based).
 export const RETRY_DELAYS_MS = [30_000, 120_000, 600_000];
@@ -60,7 +69,7 @@ const stageJob = (w: Work, type: string, seq: number): Action => ({
     projectId: w.projectId,
     type,
     workId: w.id,
-    maxAttempts: STAGE_JOBS.has(type) ? AGENT_MAX_ATTEMPTS : SHELL_MAX_ATTEMPTS,
+    maxAttempts: AGENT_STAGES.has(type) ? AGENT_MAX_ATTEMPTS : SHELL_MAX_ATTEMPTS,
     dedupeKey: `${type}:${w.id}:r1`,
     payload: {},
     createdByEvent: seq,
@@ -73,13 +82,7 @@ function afterSuccess(job: Job, w: Work, seq: number): Action[] {
   if (STAGE_JOBS.has(job.type)) out.push({ kind: "stage", workId: w.id, name: job.type as StageName, state: "passed" });
   const next = NEXT[job.type];
   if (next === "done") {
-    out.push({
-      kind: "workStatus",
-      workId: w.id,
-      status: "waiting",
-      reason: "Tested. Delivery (push, PR, card update) comes with M6.",
-      event: { kind: "work.tested", source: "dispatcher" },
-    });
+    out.push({ kind: "workStatus", workId: w.id, status: "delivered", event: { kind: "work.delivered", source: "dispatcher" } });
   } else if (next) out.push(stageJob(w, next, seq));
   return out;
 }

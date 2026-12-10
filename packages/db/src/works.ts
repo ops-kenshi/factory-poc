@@ -142,6 +142,17 @@ export function worksRepo(sqlite: Database) {
       return rows.map((r) => ({ id: r.id, workId: r.work_id, revision: r.revision, kind: r.kind, ref: r.ref, content: r.content, runId: r.run_id, createdAt: r.created_at }));
     },
 
+    // Works holding this card that aren't delivered or cancelled, but `exceptId`.
+    openWithCard(projectId: string, cardId: string, exceptId: string): string[] {
+      return sqlite
+        .query<{ id: string }, [string, string, string]>(
+          `SELECT w.id FROM works w JOIN work_cards wc ON wc.work_id = w.id
+           WHERE wc.project_id = ? AND wc.card_id = ? AND w.id != ? AND w.status NOT IN ('delivered', 'cancelled')`,
+        )
+        .all(projectId, cardId, exceptId)
+        .map((r) => r.id);
+    },
+
     // Marks the live works holding this card: it changed after the work was made.
     markCardChanged(projectId: string, cardId: string, now = Date.now()): number {
       return sqlite

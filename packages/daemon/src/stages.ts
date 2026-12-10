@@ -1,5 +1,5 @@
 // The jobs a work runs after "go" (plan "AI runs → Stages"): moving its cards, its worktree, then Planning,
-// Development and Testing in tmux. Claude writes its notes outside the repo (--add-dir); the daemon commits the code
+// Development and Testing in tmux, then Delivery (push, PR, card comments and statuses) in the daemon. Claude writes its notes outside the repo (--add-dir); the daemon commits the code
 // itself, undoing any commit Claude made, never committing the files copied in, and runs the test command as the gate.
 import { type AgentSpec, sessionName } from "@factory/agent";
 import type { ClickUp } from "@factory/clickup";
@@ -11,10 +11,13 @@ import {
   baseRef,
   changedSince,
   commitAll,
+  createPr,
   diffStat,
   git,
   headSha,
   hookEnv,
+  openPr,
+  pushBranch,
   shell,
   undoCommitsSince,
   WorktreeError,
@@ -31,7 +34,8 @@ const TOOLS_EDIT = "Read,Edit,Write,Glob,Grep,Bash";
 const FILES = { planning: "plan.md", development: "dev-summary.md", testing: "test-report.md" } as const;
 const LOG_KEEP = 200;
 
-type Ctx = { db: Db; clickup: () => Promise<ClickUp>; worksDir: string };
+// `gh`: its path, or null when it isn't on the daemon's PATH.
+type Ctx = { db: Db; clickup: () => Promise<ClickUp>; worksDir: string; gh: string | null };
 
 const slug = (s: string) =>
   s
@@ -142,6 +146,28 @@ const agentFailed = (r: { exitCode: number; result: { isError: boolean; text: st
 
 const readNote = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim() : "");
 
+// A note without its first line (the commit subject).
+const noteBody = (text: string | null | undefined) => (text ?? "").split("\n").slice(1).join("\n").trim();
+
+// The PR's title and body, from the work and what its stages wrote. Bold labels, no headers, no attribution line.
+function prText(ctx: Ctx, w: Work, testCommand: string) {
+  const cards = w.cards.map((wc) => ({ wc, card: ctx.db.cards.get(w.projectId, wc.cardId) }));
+  const keys = cards.map(({ wc, card }) => card?.customId ?? wc.cardId);
+  const title = `${keys.map((k) => `[${k}]`).join(" ")} ${w.title}`.slice(0, 200);
+  const body = [w.summary, ""];
+  for (const { wc, card } of cards) {
+    body.push(`**${[`[${card?.customId ?? wc.cardId}]`, card?.name].filter(Boolean).join(" ")}**`);
+    if (card?.url) body.push(`- ${card.url}`);
+    if (wc.part) body.push(`- This PR does only this part: ${wc.part}`);
+    body.push("");
+  }
+  const dev = noteBody(latest(ctx, w, "dev_summary")?.content);
+  if (dev) body.push("**Changes**", "", dev, "");
+  const tests = noteBody(latest(ctx, w, "test_report")?.content);
+  body.push("**Tests**", "", ...(tests ? [tests, ""] : []), `- \`${testCommand}\` passed in the work's worktree.`);
+  return { title, body: body.join("\n").trim() };
+}
+
 export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
   return {
     // Moves the work's cards to a step's status ("ai working" after go).
@@ -201,6 +227,47 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         if (!latest(ctx, work, "base_sha")) ctx.db.works.addArtifact({ workId: work.id, kind: "base_sha", ref: sha.out, runId: run.id });
         mkdirSync(notesDir(ctx, work), { recursive: true, mode: 0o700 });
         return { ok: true, summary: { branch, ms } };
+      },
+    },
+
+    // Push, PR (an open one is reused), the PR link on each card (once), then "ready for human": a split card moves
+    // only when the other works holding it are delivered too. Each step is safe to run again.
+    delivery: {
+      kind: "shell",
+      async run(job, run) {
+        const { work, project, settings } = load(ctx, job);
+        const { cwd, base } = checkout(ctx, work);
+        if (!ctx.gh) return { ok: false, error: "gh isn't on the daemon's PATH. Run `just preflight`, then restart the daemon." };
+        const branch = work.branch;
+        if (!branch) return { ok: false, error: "The work has no branch" };
+        const human = settings.statuses["ready for human"];
+        if (!human) return { ok: false, error: "No status is set for “ready for human” (settings)" };
+        if (!(await changedSince(cwd, base))) return { ok: false, error: "The branch has no changes to deliver" };
+        const baseName = settings.git.baseBranch || (await baseBranch(project.repoPath));
+        if (!baseName) return { ok: false, error: "The base branch is unknown: set it in settings" };
+
+        await pushBranch(cwd, branch);
+        let url = await openPr(ctx.gh, cwd, branch);
+        if (!url) {
+          const { title, body } = prText(ctx, work, settings.agent.testCommand);
+          url = await createPr(ctx.gh, cwd, { base: baseName, head: branch, title, body, draft: settings.delivery.draftPr });
+        }
+        ctx.db.tx(() => {
+          ctx.db.works.setPr(work.id, url);
+          if (latest(ctx, work, "pr")?.ref !== url) ctx.db.works.addArtifact({ workId: work.id, kind: "pr", ref: url, runId: run.id });
+        });
+
+        const api = (await ctx.clickup()).api;
+        const moved: string[] = [];
+        for (const wc of work.cards) {
+          const comments = await api.getComments(wc.cardId);
+          if (!comments.some((c) => c.comment_text.includes(url))) await api.addComment(wc.cardId, `Pull request for WO-${work.number} (${work.title}): ${url}`);
+          if (ctx.db.works.openWithCard(work.projectId, wc.cardId, work.id).length === 0) {
+            await api.setStatus(wc.cardId, human);
+            moved.push(wc.cardId);
+          }
+        }
+        return { ok: true, summary: { pr: url, moved } };
       },
     },
 

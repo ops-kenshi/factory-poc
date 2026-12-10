@@ -87,6 +87,28 @@ test("a sync stores the folder's cards, then asks only for newer changes", async
   expect(events.filter((e) => e.kind === "card.upserted").map((e) => e.cardId)).toEqual(["a", "b", "c"]);
 });
 
+test("a full sync every 6 hours marks the cards that left the folder gone", async () => {
+  const p = await createProject();
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  tasks = tasks.filter((t) => t.id !== "a");
+  // An incremental sync can't see a card leave.
+  expect(await read<SyncResult>(api(`/projects/${p.id}/sync`, { method: "POST" }))).toMatchObject({ changed: 0 });
+  expect(daemon.db.cards.get(p.id, "a")?.goneAt).toBeNull();
+
+  daemon.db.sqlite.run("UPDATE sync_state SET last_finished_at = last_finished_at - 21600000 WHERE source = 'clickup:full'");
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  expect(requests.at(-1)).not.toContain("date_updated_gt");
+  expect(daemon.db.cards.get(p.id, "a")?.goneAt).not.toBeNull();
+  expect((await read<Card[]>(api(`/projects/${p.id}/cards`))).map((c) => c.id)).toEqual(["b"]);
+  const events = await read<FactoryEvent[]>(api(`/events?project=${p.id}`));
+  expect(events.filter((e) => e.kind === "card.gone").map((e) => e.cardId)).toEqual(["a"]);
+
+  // A gone card that comes back is live again.
+  tasks.push(task("a", 5_000, "to do"));
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  expect(daemon.db.cards.get(p.id, "a")?.goneAt).toBeNull();
+});
+
 test("a failed sync is recorded and reported", async () => {
   const res = await api("/projects", { method: "POST", body: JSON.stringify({ name: "x", repoPath: home }) });
   const p = await read<Project>(res);

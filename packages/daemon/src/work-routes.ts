@@ -78,10 +78,17 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
     if (!run) throw new HttpError(404, "No such run");
     const lines = Math.min(2000, Number(url.searchParams.get("lines") ?? 300) || 300);
     const file = join(run.dir, "events.jsonl");
+    // Cards by name, not id (grouping's answer names them).
+    const projectId = db.jobs.get(run.jobId)?.projectId;
+    const cardName = (id: string) => {
+      const c = projectId ? db.cards.get(projectId, id) : null;
+      return c ? (c.customId ? `${c.customId} ${c.name}` : c.name) : null;
+    };
     const out = existsSync(file)
       ? readFileSync(file, "utf8")
           .split("\n")
-          .map((l) => formatLine(l))
+          .flatMap((l) => (formatLine(l, { cardName }) ?? "\u0000").split("\n"))
+          .map((l) => (l === "\u0000" ? null : l))
           .filter((l): l is string => l !== null)
       : [];
     // ANSI styling from the pane formatter is dropped: the TUI styles text itself.

@@ -7,7 +7,35 @@ const RED = (s: string) => `\x1b[31m${s}\x1b[39m`;
 // Control characters from the model's text are shown, never run.
 const safe = (s: string) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, "�");
 
-export function formatLine(line: string): string | null {
+const AMBER = (s: string) => `\x1b[33m${s}\x1b[39m`;
+
+// `cardName`: a card's name for its id (the daemon's Log has them; the pane shows ids).
+export type FormatOptions = { cardName?: (id: string) => string | null };
+
+// Grouping's answer (the StructuredOutput call), as a reader wants it: each work with its cards and why, each card
+// that needs information with the question, each ignored card with the reason.
+function groupingAnswer(input: any, o: FormatOptions): string | null {
+  if (!Array.isArray(input?.works) || !Array.isArray(input?.ignored) || !Array.isArray(input?.needs_human)) return null;
+  const card = (id: unknown) => safe(o.cardName?.(String(id)) ?? String(id));
+  const out: string[] = [BOLD(`Works (${input.works.length})`)];
+  for (const w of input.works) {
+    out.push(`  ${BOLD(safe(String(w.title ?? "")))}`);
+    if (w.summary) out.push(`    ${safe(String(w.summary))}`);
+    if (w.rationale) out.push(DIM(`    why: ${safe(String(w.rationale))}`));
+    for (const c of w.cards ?? []) out.push(`    · ${card(c.id)}${c.part ? DIM(` (part: ${safe(String(c.part))})`) : ""}`);
+  }
+  if (!input.works.length) out.push(DIM("  none"));
+  out.push("", BOLD(AMBER(`Needs info (${input.needs_human.length})`)));
+  for (const n of input.needs_human) {
+    for (const id of n.card_ids ?? []) out.push(`  · ${card(id)}`);
+    out.push(`    ${AMBER("?")} ${safe(String(n.question ?? ""))}`);
+  }
+  out.push("", BOLD(`Ignored (${input.ignored.length})`));
+  for (const i of input.ignored) out.push(`  · ${card(i.card_id)}`, DIM(`    ${safe(String(i.reason ?? ""))}`));
+  return out.join("\n");
+}
+
+export function formatLine(line: string, o: FormatOptions = {}): string | null {
   let j: any;
   try {
     j = JSON.parse(line);
@@ -21,6 +49,10 @@ export function formatLine(line: string): string | null {
       const out: string[] = [];
       for (const c of j.message?.content ?? []) {
         if (c.type === "text" && c.text?.trim()) out.push(safe(c.text.trim()));
+        if (c.type === "tool_use" && c.name === "StructuredOutput") {
+          out.push(groupingAnswer(c.input, o) ?? DIM(`▸ answer ${safe(JSON.stringify(c.input ?? {})).slice(0, 400)}`));
+          continue;
+        }
         if (c.type === "tool_use") {
           const arg = c.input?.file_path ?? c.input?.command ?? c.input?.pattern ?? c.input?.path ?? "";
           out.push(DIM(`▸ ${c.name}${arg ? ` ${safe(String(arg)).slice(0, 160)}` : ""}`));

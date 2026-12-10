@@ -283,6 +283,15 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     if (w.rationale) lines.push([dimSeg(plain(w.rationale))], []);
     if (w.cardChanged) lines.push([{ text: "A card changed since this work was made.", fg: theme.waiting }], []);
     if (w.waitingReason) lines.push([{ text: plain(w.waitingReason), fg: theme.waiting }], []);
+    const retrying = workView?.work.id === w.id ? workView.jobs.find((j) => j.state === "waiting") : undefined;
+    if (retrying?.lastError) {
+      lines.push(
+        [{ text: `${retrying.type} failed (attempt ${retrying.attempts} of ${retrying.maxAttempts}), trying again soon:`, fg: theme.waiting }],
+        [dimSeg(plain(retrying.lastError.split("\n")[0]!.slice(0, 200)))],
+        [],
+      );
+    }
+    if (w.prUrl) lines.push([dimSeg("PR  "), { text: plain(w.prUrl) }, dimSeg("  (o opens it)")], []);
     lines.push([dimSeg("Cards")]);
     for (const wc of w.cards) {
       const c = cardById(wc.cardId);
@@ -293,7 +302,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       ]);
     }
     if (w.stages.length) lines.unshift(stageStrip(w.stages), []);
-    if (w.status === "pending") lines.push([], [dimSeg("g starts it: cards to “ai working”, a worktree, then Planning → Development → Testing.")]);
+    if (w.status === "pending") lines.push([], [dimSeg("g starts it: cards to “ai working”, a worktree, Planning → Development → Testing, then a pushed branch and a PR.")]);
     else if (w.status === "active") lines.push([], [dimSeg("a attaches to the running stage (q, esc or ctrl-c come back). x cancels.")]);
     else if (w.status === "waiting") lines.push([], [dimSeg("r retries the failed step. x cancels.")]);
     details.content = styled(...lines);
@@ -494,11 +503,16 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     const w = selectedWork();
     if (!w || modals.open) return;
     if (action === "go") {
+      const one = w.cards.length === 1;
+      const status = (step: keyof Settings["statuses"]) => settings?.statuses[step] || step;
       const ok = await modals.confirm(`Go on WO-${w.number}?`, [
         [{ text: plain(w.title), bold: true }],
         [],
-        [{ text: `Its ${w.cards.length} card${w.cards.length === 1 ? "" : "s"} move to “${settings?.statuses["ai working"] ?? "ai working"}” in ClickUp,` }],
-        [{ text: "a worktree is made, and Claude runs Planning → Development → Testing." }],
+        [{ text: `${one ? "Its card moves" : `Its ${w.cards.length} cards move`} to “${status("ai working")}” in ClickUp, a worktree` }],
+        [{ text: "is made, then Claude plans, builds and tests the change." }],
+        [],
+        [{ text: "When the tests pass, factory pushes the branch and opens a PR,", fg: theme.waiting }],
+        [{ text: `comments its link on the card${one ? "" : "s"} and moves ${one ? "it" : "them"} to “${status("ready for human")}”.`, fg: theme.waiting }],
       ], "Go", "Not now");
       if (!ok) return;
     }
@@ -551,12 +565,13 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   const openCard = () => {
-    // From a work, its first card.
-    const id = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id)?.cards[0]?.cardId : cards.selected?.id;
-    const card = id ? cardById(id) : undefined;
-    if (!card) return;
+    // From a work, its PR once there is one, else its first card.
+    const w = detailOf === "work" ? allWorks.find((x) => x.id === works.selected?.id) : undefined;
+    const id = w ? w.cards[0]?.cardId : cards.selected?.id;
+    const url = w?.prUrl ?? (id ? cardById(id)?.url : undefined);
+    if (!url) return;
     try {
-      Bun.spawn(["open", card.url], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      Bun.spawn(["open", url], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     } catch (err) {
       note = errText(err);
       renderBar();

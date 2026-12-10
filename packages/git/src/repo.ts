@@ -1,7 +1,8 @@
 // Looking at a repo for onboarding: is it one, where is its root, its remote, its base branch, and a guess at its
 // test command. And cloning one from a URL.
-import { existsSync, readFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import type { ClonePlan } from "@factory/core";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { git, run } from "./git.ts";
 
 export interface RepoInfo {
@@ -25,7 +26,8 @@ export async function inspectRepo(path: string): Promise<RepoInfo> {
   const remote = await git(root, "remote", "get-url", "origin");
   const branch = await git(root, "symbolic-ref", "--quiet", "--short", "HEAD");
   return {
-    path: abs,
+    // Symlinks resolved, as git's root is, so the two compare.
+    path: realpathSync(abs),
     root,
     remoteUrl: remote.ok ? remote.out : null,
     baseBranch: await baseBranch(root),
@@ -60,14 +62,25 @@ export function cloneName(url: string): string {
 export { looksLikeGitUrl } from "@factory/core";
 
 // Clones `url` into `<parent>/<name>`. Returns the new checkout's path.
-export async function cloneRepo(url: string, parent: string): Promise<{ path: string; output: string; ms: number }> {
-  const dir = resolve(parent);
-  if (!existsSync(dir)) throw new RepoError(`${dir} doesn't exist`);
+// Where cloning `url` into `folder` puts the repo (see ClonePlan).
+export function clonePlan(url: string, folder: string): ClonePlan {
+  const dir = resolve(folder);
+  const exists = existsSync(dir);
+  if (exists && !statSync(dir).isDirectory()) throw new RepoError(`${dir} is a file, not a folder`);
+  if (!exists || readdirSync(dir).length === 0) return { path: dir, into: "folder", folderExists: exists };
   const path = join(dir, cloneName(url));
   if (existsSync(path)) throw new RepoError(`${path} already exists`);
-  const r = await run(["git", "clone", "--", url, path], { cwd: dir });
+  return { path, into: "new", folderExists: true };
+}
+
+// Clones `url` into exactly `path` (missing or empty), making its parent folders if needed.
+export async function cloneRepo(url: string, path: string): Promise<{ path: string; output: string; ms: number }> {
+  const dir = resolve(path);
+  if (existsSync(dir) && (!statSync(dir).isDirectory() || readdirSync(dir).length > 0)) throw new RepoError(`${dir} already exists and isn't an empty folder`);
+  mkdirSync(dirname(dir), { recursive: true });
+  const r = await run(["git", "clone", "--", url, dir], { cwd: dirname(dir) });
   if (!r.ok) throw new RepoError(`git clone failed:\n${r.out}`);
-  return { path, output: r.out, ms: r.ms };
+  return { path: dir, output: r.out, ms: r.ms };
 }
 
 // A first guess at the repo's test command, from the files it has. Onboarding shows it for you to confirm.

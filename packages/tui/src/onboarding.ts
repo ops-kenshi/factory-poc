@@ -1,6 +1,7 @@
 // Onboarding (plan "TUI → Onboarding"): repo → ClickUp folder → status steps → worktree → models → commands →
 // summary. Each step is a popup; esc goes back a step (and, on the first, asks whether to stop).
 import {
+  type ClonePlan,
   type DaemonClient,
   defaultSettings,
   expandPath,
@@ -23,6 +24,43 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
   const draft: Settings = defaultSettings();
   let repo: SetupRepo | null = null;
   let repoUrl: string | null = null;
+
+  // Asks where to clone `url`, says where the repo will end up, and clones it. The repo's path, or null to go back.
+  const cloneFlow = async (url: string): Promise<string | null> => {
+    let folder = o.cwd;
+    for (;;) {
+      const typed = await m.text("Clone it into which folder?", {
+        initial: folder,
+        note: [
+          [dimSeg("An empty or new folder becomes the repo itself.")],
+          [dimSeg("Any other folder gets a new folder for the repo inside it.")],
+        ],
+      });
+      if (!typed) return null;
+      folder = typed;
+      let plan: ClonePlan;
+      try {
+        plan = await client.post<ClonePlan>("/setup/repo/clone-plan", { url, folder: expandPath(typed, o.cwd) });
+      } catch (err) {
+        await fail("Clone", err);
+        continue;
+      }
+      const at: Seg[] = [{ text: "  " }, { text: plain(plan.path), bold: true }];
+      const lines: Seg[][] =
+        plan.into === "new"
+          ? [[{ text: "That folder has files in it, so factory creates a new folder for the repo:" }], at, [], [dimSeg("The folder you gave stays as it is; the new one is the repo's root.")]]
+          : plan.folderExists
+            ? [[{ text: "That folder is empty, so the repo is cloned straight into it:" }], at, [], [dimSeg("It becomes the repo's root; no new folder is made.")]]
+            : [[{ text: "That folder doesn't exist yet: factory creates it and clones the repo into it:" }], at, [], [dimSeg("It becomes the repo's root.")]];
+      if (!(await m.confirm(plan.into === "new" ? "Clone into a new folder?" : "Clone into this folder?", lines, "Clone", "Choose another folder"))) continue;
+      try {
+        const cloned = await m.busy("Repo", `Cloning ${url}…`, client.post<{ path: string }>("/setup/repo/clone", { url, path: plan.path }, 30 * 60_000));
+        return cloned.path;
+      } catch (err) {
+        await fail("Clone", err);
+      }
+    }
+  };
   let name = "";
   let statuses: SetupStatuses | null = null;
   const fail = (title: string, err: unknown) => m.message(title, [[{ text: plain(errText(err)), fg: theme.failure }]]);
@@ -55,21 +93,12 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
         input = typed;
       }
       let path: string;
-      if (looksLikeGitUrl(input)) {
-        const parent = await m.text("Clone it into which folder?", { initial: o.cwd, note: [[dimSeg(`git clone ${plain(input)} <folder>/<name>`)]] });
-        if (!parent) continue;
-        try {
-          const cloned = await m.busy(
-            "Repo",
-            `Cloning ${input}…`,
-            client.post<{ path: string }>("/setup/repo/clone", { url: input, parent: expandPath(parent, o.cwd) }, 30 * 60_000),
-          );
-          path = cloned.path;
-          repoUrl = input;
-        } catch (err) {
-          await fail("Clone", err);
-          continue;
-        }
+      const cloning = looksLikeGitUrl(input);
+      if (cloning) {
+        const cloned = await cloneFlow(input);
+        if (!cloned) continue;
+        path = cloned;
+        repoUrl = input;
       } else path = expandPath(input, o.cwd);
       const info = await inspect(path);
       if (!info) continue;
@@ -80,7 +109,18 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
       const taken = new Set(o.existing.map((p) => p.name));
       const named = await m.text("Project name", {
         initial: name || basename(info.root),
-        note: [[dimSeg(`Repo: ${plain(info.root)}`)], [dimSeg(`Base branch: ${info.baseBranch ?? "unknown"} · remote: ${plain(info.remoteUrl ?? "none")}`)]],
+        note: [
+          [dimSeg("Repo root: "), { text: plain(info.root) }],
+          [
+            dimSeg(
+              cloning
+                ? "  (just cloned)"
+                : info.root === info.path
+                  ? "  (the folder you picked)"
+                  : `  (you picked ${plain(path)}, which is inside this repo, so factory uses the repo's root)`,
+            ),
+          ],
+          [dimSeg(`Base branch: ${info.baseBranch ?? "unknown"} · remote: ${plain(info.remoteUrl ?? "none")}`)]],
         validate: (s) => (!s ? "A name is needed." : taken.has(s) ? `A project named “${s}” exists.` : null),
       });
       if (!named) continue;

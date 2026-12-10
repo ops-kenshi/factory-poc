@@ -5,11 +5,12 @@
 //   GET   /setup/clickup/spaces/:id/folders
 //   GET   /setup/clickup/folders/:id/statuses?lists=a,b   statuses in board order + a first guess per step
 //   POST  /setup/repo/inspect {path}                        root, remote, base branch, test command guess
-//   POST  /setup/repo/clone {url, parent}                   clones into <parent>/<name>
+//   POST  /setup/repo/clone-plan {url, folder}              where a clone into folder goes (ClonePlan)
+//   POST  /setup/repo/clone {url, path}                     clones into exactly path (missing or empty)
 //   POST  /setup/worktree/try {repoPath, worktree, base?}   a throwaway worktree, timed, then removed
 import { type ClickUp, TokenError } from "@factory/clickup";
 import { guessStatuses } from "@factory/core";
-import { baseRef, cloneRepo, inspectRepo, RepoError, tryWorktree } from "@factory/git";
+import { baseRef, clonePlan, cloneRepo, inspectRepo, RepoError, tryWorktree } from "@factory/git";
 import { body, HttpError, json, type RouteFn } from "./server.ts";
 
 const str = (v: unknown, name: string): string => {
@@ -54,9 +55,14 @@ export function setupRoutes(route: RouteFn, clickup: () => Promise<ClickUp>): vo
     return repo(() => inspectRepo(str(b.path, "path")));
   });
 
+  route("POST", "/setup/repo/clone-plan", async ({ req }) => {
+    const b = await body(req);
+    return repo(async () => clonePlan(str(b.url, "url"), str(b.folder, "folder")));
+  });
+
   route("POST", "/setup/repo/clone", async ({ req }) => {
     const b = await body(req);
-    return repo(() => cloneRepo(str(b.url, "url"), str(b.parent, "parent")));
+    return repo(() => cloneRepo(str(b.url, "url"), str(b.path, "path")));
   });
 
   route("POST", "/setup/worktree/try", async ({ req }) => {

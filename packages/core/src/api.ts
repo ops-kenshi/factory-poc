@@ -118,6 +118,15 @@ export interface SetupRepo {
   testCommand: string | null;
 }
 
+// Where a clone goes, decided from the folder you give: an empty or missing folder becomes the repo root itself
+// ("folder"); otherwise a new folder named after the repo is made inside it ("new").
+export interface ClonePlan {
+  path: string;
+  into: "folder" | "new";
+  // Whether the folder you gave exists already (when it doesn't, the clone creates it).
+  folderExists: boolean;
+}
+
 export interface SetupStep {
   name: string;
   ok: boolean;

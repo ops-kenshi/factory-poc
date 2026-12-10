@@ -26,21 +26,35 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
   let repoUrl: string | null = null;
 
   // Asks where to clone `url`, says where the repo will end up, and clones it. The repo's path, or null to go back.
+  // A folder from the browser, or typed (t in the browser) when it doesn't exist yet. Null to go back.
+  const chooseFolder = async (title: string, start: string, note: Seg[][], placeholder: string): Promise<string | null> => {
+    for (;;) {
+      const r = await m.browse(title, { start, note, allowType: true });
+      if (!r) return null;
+      if (r.kind === "path") return r.path;
+      const typed = await m.text(title, { initial: `${r.dir === "/" ? "" : r.dir}/`, placeholder, note });
+      if (typed) return expandPath(typed, o.cwd);
+      start = r.dir;
+    }
+  };
+
   const cloneFlow = async (url: string): Promise<string | null> => {
     let folder = o.cwd;
     for (;;) {
-      const typed = await m.text("Clone it into which folder?", {
-        initial: folder,
-        note: [
-          [dimSeg("An empty or new folder becomes the repo itself.")],
-          [dimSeg("Any other folder gets a new folder for the repo inside it.")],
+      const picked = await chooseFolder(
+        "Clone it into which folder?",
+        folder,
+        [
+          [dimSeg("An empty or new folder becomes the repo itself; any other folder gets a new folder for the repo inside it.")],
+          [dimSeg("t types a path, for a folder that doesn't exist yet.")],
         ],
-      });
-      if (!typed) return null;
-      folder = typed;
+        "~/dev/new-folder",
+      );
+      if (!picked) return null;
+      folder = picked;
       let plan: ClonePlan;
       try {
-        plan = await client.post<ClonePlan>("/setup/repo/clone-plan", { url, folder: expandPath(typed, o.cwd) });
+        plan = await client.post<ClonePlan>("/setup/repo/clone-plan", { url, folder: picked });
       } catch (err) {
         await fail("Clone", err);
         continue;
@@ -81,13 +95,23 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
         "Which repo should factory work on?",
         [
           { label: ".", hint: o.cwd, value: "." },
-          { label: "Another folder or a git URL…", value: "other" },
+          { label: "Browse for a folder…", value: "browse" },
+          { label: "Type a path or a git URL…", value: "type" },
         ],
         { note: [[dimSeg("A folder with a git checkout, or paste a git URL to clone it.")]], cancel: "quit" },
       );
       if (choice === null) return false;
       let input = ".";
-      if (choice === "other") {
+      if (choice === "browse") {
+        const picked = await chooseFolder(
+          "Which folder is the repo?",
+          o.cwd,
+          [[dimSeg("Folders marked git are repos. A folder inside a repo works too: factory uses the repo's root.")]],
+          "~/dev/my-app",
+        );
+        if (!picked) continue;
+        input = picked;
+      } else if (choice === "type") {
         const typed = await m.text("Repo folder or git URL", { placeholder: "~/dev/my-app or git@github.com:org/app.git" });
         if (!typed) continue;
         input = typed;

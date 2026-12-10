@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { connect, TokenError } from "@factory/clickup";
 import { git } from "@factory/git";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Daemon, startDaemon } from "./daemon.ts";
@@ -88,36 +88,56 @@ test("inspects a repo and times a throwaway worktree", async () => {
   expect(bad.status).toBe(400);
 });
 
-test("a clone goes into an empty or new folder itself, else into a new folder inside", async () => {
+test("a clone goes into the folder itself; one with things in it is cleared aside first, and put back on failure", async () => {
   const src = join(home, "src", "app");
   await git(home, "init", "-q", "-b", "main", src);
   writeFileSync(join(src, "README.md"), "hi\n");
   await git(src, "add", "-A");
   await git(src, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "init");
   const post = (path: string, b: unknown) => api(path, { method: "POST", body: JSON.stringify(b) });
-
-  // A folder with files: a new folder named after the repo, inside it.
-  const plan = await read(post("/setup/repo/clone-plan", { url: src, folder: home }));
-  expect(plan).toEqual({ path: join(home, "app"), into: "new", folderExists: true });
-  const dev = join(home, "dev");
-  mkdirSync(dev);
-  writeFileSync(join(dev, "notes.txt"), "x");
-  expect(await read(post("/setup/repo/clone-plan", { url: src, folder: dev }))).toEqual({ path: join(dev, "app"), into: "new", folderExists: true });
-  // Refused when that new folder exists already.
-  expect((await post("/setup/repo/clone-plan", { url: src, folder: join(home, "src") })).status).toBe(400);
+  const plan = (folder: string) => read(post("/setup/repo/clone-plan", { url: src, folder }));
 
   // An empty folder, or one that doesn't exist: the repo goes straight into it.
   const empty = join(home, "empty");
   mkdirSync(empty);
-  expect(await read(post("/setup/repo/clone-plan", { url: src, folder: empty }))).toEqual({ path: empty, into: "folder", folderExists: true });
+  expect(await plan(empty)).toEqual({ path: empty, into: "folder", folderExists: true });
   const fresh = join(home, "new", "place");
-  expect(await read(post("/setup/repo/clone-plan", { url: src, folder: fresh }))).toEqual({ path: fresh, into: "folder", folderExists: false });
-
-  // Cloning makes the missing folders; the clone's root is exactly the planned path.
+  expect(await plan(fresh)).toEqual({ path: fresh, into: "folder", folderExists: false });
   const cloned = await read(post("/setup/repo/clone", { url: src, path: fresh }));
   expect(cloned.path).toBe(fresh);
   expect(existsSync(join(fresh, "README.md"))).toBe(true);
   expect(await read(post("/setup/repo/inspect", { path: fresh }))).toMatchObject({ path: fresh, root: fresh });
-  // Never into a folder with files.
-  expect((await post("/setup/repo/clone", { url: src, path: dev })).status).toBe(400);
+
+  // A folder with things in it: they'd be cleared, and the plan lists them.
+  const work = join(tmpdir(), `factory-clear-${Date.now()}`);
+  mkdirSync(join(work, "old"), { recursive: true });
+  writeFileSync(join(work, "notes.txt"), "keep me");
+  try {
+    const p = await plan(work);
+    expect(p).toMatchObject({ path: work, into: "clear", folderExists: true, contents: { count: 2, names: ["notes.txt", "old"] } });
+    expect(p.contents.holdIn).toBe(join(home, "cleared"));
+    // Never cleared without asking.
+    expect((await post("/setup/repo/clone", { url: src, path: work })).status).toBe(400);
+    expect(readFileSync(join(work, "notes.txt"), "utf8")).toBe("keep me");
+
+    // A clone that fails puts everything back.
+    expect((await post("/setup/repo/clone", { url: join(home, "nope"), path: work, clear: true })).status).toBe(400);
+    expect(readdirSync(work).sort()).toEqual(["notes.txt", "old"]);
+    expect(readFileSync(join(work, "notes.txt"), "utf8")).toBe("keep me");
+
+    // Cleared: the repo is the folder, and what was there is kept under ~/.factory/cleared.
+    const done = await read(post("/setup/repo/clone", { url: src, path: work, clear: true }));
+    expect(done.path).toBe(work);
+    expect(readdirSync(work).sort()).toEqual([".git", "README.md"]);
+    const held = readdirSync(join(home, "cleared"));
+    expect(held).toHaveLength(1);
+    expect(readFileSync(join(home, "cleared", held[0]!, "notes.txt"), "utf8")).toBe("keep me");
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+
+  // Never cleared: /, factory's own state folder or anything holding it, a project's repo.
+  for (const folder of ["/", home, join(home, "..")]) expect((await post("/setup/repo/clone-plan", { url: src, folder })).status).toBe(400);
+  expect((await post("/setup/repo/clone", { url: src, path: home, clear: true })).status).toBe(400);
+  expect(existsSync(join(home, "factory.db"))).toBe(true);
 });

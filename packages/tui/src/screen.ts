@@ -36,8 +36,12 @@ import {
   decodeImage,
   dimSeg,
   fitImage,
+  allowPassthrough,
   type ImageSlot,
   ImageSlots,
+  KittyImages,
+  kittyTerminal,
+  sessionWriter,
   keys,
   markSeg,
   Modals,
@@ -249,7 +253,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   detailP.add(header);
   detailP.add(detailP.rule());
   detailP.add(details);
-  // Comments' pictures, over the rows renderComments leaves for them.
+  // Comments' pictures, in the rows renderComments leaves for them: as Kitty placeholders (text) where the terminal
+  // does Kitty graphics, as cards does, which also works inside tmux; else drawn by OpenTUI over those rows (Sixel or
+  // half cells). FACTORY_IMAGES=kitty or =opentui picks one.
+  const useKitty = process.env.FACTORY_IMAGES === "kitty" || (process.env.FACTORY_IMAGES !== "opentui" && kittyTerminal(renderer));
+  if (useKitty) allowPassthrough();
+  const kitty = useKitty ? new KittyImages(sessionWriter(renderer), !!process.env.TMUX) : null;
   const slots = new ImageSlots(renderer, detailP.node);
 
   body.add(left);
@@ -623,16 +632,24 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     const shown = rows.slice(detailFirst, detailFirst + height);
     const rules = shown.flatMap((r, n) => (r[0]?.text === RULE ? [n] : []));
     detailP.textRules = rules.length ? { of: details, rows: rules } : null;
-    details.content = styled(...shown.map((r) => (marker(r) ? [] : r)));
-    placePictures(rows, w);
+    const at = picturesAt(rows, height);
+    // A picture's row: its placeholder cells, centred (Kitty); else blank, for OpenTUI to draw over.
+    const pictureRow = (n: number): Seg[] => {
+      const t = rows[n]![0]!.text;
+      if (!kitty || !t.startsWith(PICTURE)) return [];
+      const slot = t.slice(PICTURE.length);
+      const p = placing.get(slot);
+      if (!p) return [];
+      const id = kitty.show(p.image, p.columns, p.rows);
+      return [{ text: " ".repeat(Math.max(0, Math.floor((w - p.columns) / 2))) }, KittyImages.row(id, n - at.get(slot)!.first, p.columns)];
+    };
+    details.content = styled(...shown.map((r, n) => (marker(r) ? pictureRow(detailFirst + n) : r)));
+    placePictures(at, w);
   };
 
-  // The pictures whose rows are in view, over those rows: centred, cut to the rows shown when one is scrolled partly
-  // out. Positions are in the detail box, inside its border.
-  const placePictures = (rows: Seg[][], w: number) => {
+  // Each picture's rows in the whole text: where its first one is, and which of them are in view (from, to).
+  const picturesAt = (rows: Seg[][], height: number) => {
     const at = new Map<string, { first: number; from: number; to: number }>();
-    const height = Math.max(1, details.height || 20);
-    // Each picture's rows: where its first one is in the whole text, and which of them are in view.
     rows.forEach((r, i) => {
       const t = r[0]?.text;
       if (!t?.startsWith(PICTURE)) return;
@@ -644,6 +661,13 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       }
       at.set(id, a);
     });
+    return at;
+  };
+
+  // Without Kitty: the pictures whose rows are in view, drawn by OpenTUI over those rows, centred, cut to the rows
+  // shown when one is scrolled partly out. Positions are in the detail box, inside its border.
+  const placePictures = (at: Map<string, { first: number; from: number; to: number }>, w: number) => {
+    if (kitty) return;
     const box = detailP.node;
     const top0 = details.y - box.y - 1;
     const left0 = details.x - box.x - 1 + 1;
@@ -682,7 +706,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       for (const [k, v] of pictures) {
         if (pictures.size <= PICTURES_KEPT) break;
         if (k.startsWith(`${cards.selected?.id}:`) || v === "loading") continue;
-        if (typeof v === "object" && "image" in v) v.image.dispose();
+        if (typeof v === "object" && "image" in v) {
+          kitty?.forget(v.image);
+          v.image.dispose();
+        }
         pictures.delete(k);
       }
       if (detailOf === "card" && cards.selected?.id === card.id) renderDetail();
@@ -1227,6 +1254,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
 
   return () => {
     follow.abort();
+    kitty?.dispose();
     clearInterval(barTimer);
     clearInterval(logTimer);
     if (reloadTimer) clearTimeout(reloadTimer);

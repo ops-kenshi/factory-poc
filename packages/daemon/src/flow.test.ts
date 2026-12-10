@@ -248,3 +248,18 @@ test("cards in a triage status are grouped too, and those put in a work move to 
   const jobs = await read<{ type: string; state: string }[]>(api(`/projects/${p.id}/jobs`));
   expect(jobs.filter((j) => j.type === "tracker.move")).toEqual([expect.objectContaining({ state: "succeeded" })]);
 });
+
+test("a run's end is on the jobs list as its summary, and a card's comments come newest first", async () => {
+  const p = await project();
+  answer(started[0]!, good);
+  daemon.tick();
+  await settle();
+  const jobs = await read<{ type: string; runs: { summary: Record<string, unknown> }[] }[]>(api(`/projects/${p.id}/jobs`));
+  expect(jobs.find((j) => j.type === "work-creation")!.runs[0]!.summary).toEqual({ works: 1, ignored: 0, needsHuman: 1 });
+
+  comments.set("a", ["first", "second"]);
+  const got = await read<{ author: string; text: string; date: number }[]>(api(`/projects/${p.id}/cards/b/comments`));
+  expect(got).toHaveLength(1);
+  expect(got[0]!.text).toStartWith("[factory]");
+  expect((await api(`/projects/${p.id}/cards/nope/comments`)).status).toBe(404);
+});

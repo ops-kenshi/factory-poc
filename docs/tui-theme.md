@@ -184,6 +184,7 @@ Lazygit's, so the look and the hands agree:
 | `0` / `1` / `2` | focus the detail panel / a section, by the `[n]` in its title |
 | `h` / `l` | the left column / the detail panel, stopping at the edges |
 | `tab` | into the detail panel and back |
+| `<` / `>` | the detail panel's previous / next tab, from the left column too (focus stays where it is) |
 | `j` / `k` | move; scroll in a detail panel |
 | `J` / `K` | scroll the detail panel from a list, without leaving the list |
 | `[` / `]` | the focused panel's tabs |

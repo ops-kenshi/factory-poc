@@ -9,5 +9,5 @@ export { RowList, type Row, ticker } from "./list.ts";
 export { OutputLog } from "./log.ts";
 export { Bar } from "./bar.ts";
 export { Popup } from "./popup.ts";
-export { type BrowseResult, Modals, type PickItem, type TreeItem, type TreeKey, type TreeLevel, type TreeSource } from "./modals.ts";
+export { type BrowseResult, Modals, type PickDetail, type PickItem, type TreeItem, type TreeKey, type TreeLevel, type TreeSource } from "./modals.ts";
 export { tildify } from "./browse.ts";

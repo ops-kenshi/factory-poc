@@ -60,7 +60,9 @@ export class Popup {
     const rows = body.flatMap((line) => wrapSegs(line, this.inner)).slice(0, maxBody);
     this.bodyText.content = styled(...rows);
     this.keysText.content = styled(keys);
-    const height = rows.length + 3;
+    // No keys: no key line (a box that only shows something, such as the detail under a pick list).
+    this.keysText.visible = keys.length > 0;
+    const height = rows.length + (keys.length ? 3 : 2);
     this.node.height = height;
     this.node.requestRender();
     return height;

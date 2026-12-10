@@ -11,6 +11,9 @@ import { Popup } from "./popup.ts";
 import { cut, dimSeg, keys, plain, type Seg, wrapSegs } from "./text.ts";
 import { theme } from "./theme.ts";
 
+// What the box under a pick list shows for the item under the cursor.
+export type PickDetail = { title: string; rows: Seg[][] };
+
 export type PickItem<T> = {
   label: string;
   // Dim text after the label (a value, a count).
@@ -73,6 +76,8 @@ const printable = (k: KeyEvent) => !k.ctrl && !k.meta && k.sequence.length === 1
 
 export class Modals {
   private popup: Popup;
+  // A box of its own under the popup, for the detail of a pick list's row.
+  private below: Popup;
   private active: Handler | null = null;
   private offTick: (() => void) | null = null;
   // Flows (a run of popups, such as onboarding) under way: keys stay off the screen between their popups too.
@@ -89,6 +94,10 @@ export class Modals {
     this.popup = new Popup(renderer, { position: "absolute", width, zIndex: 20, backgroundColor: theme.bg });
     this.popup.visible = false;
     parent.add(this.popup.node);
+    this.below = new Popup(renderer, { position: "absolute", width, zIndex: 20, backgroundColor: theme.bg });
+    this.below.node.borderColor = theme.border;
+    this.below.visible = false;
+    parent.add(this.below.node);
     renderer.on("resize", () => this.active?.draw());
   }
 
@@ -131,6 +140,7 @@ export class Modals {
     this.offTick?.();
     this.offTick = null;
     this.popup.visible = false;
+    this.below.visible = false;
     if (this.boxWidth !== this.width) {
       this.boxWidth = this.width;
       this.popup.resize(this.width);
@@ -138,20 +148,28 @@ export class Modals {
     this.renderer.requestRender();
   }
 
-  private paint(title: string, body: Seg[][], keyLine: Seg[], right?: string): void {
+  private paint(title: string, body: Seg[][], keyLine: Seg[], right?: string, detail?: PickDetail | null): void {
     // As tall as the screen allows (lists scroll within ROWS themselves).
     const height = this.popup.set(title, body, keyLine, Math.max(4, this.renderer.height - 4), right);
-    const n = this.popup.node;
-    n.left = Math.max(0, Math.floor((this.renderer.width - this.boxWidth) / 2));
-    n.top = Math.max(0, Math.floor((this.renderer.height - height) / 3));
+    let below = 0;
+    if (detail) {
+      this.below.resize(this.boxWidth);
+      below = this.below.set(detail.title, detail.rows, [], Math.max(1, this.renderer.height - height - 4));
+    }
+    this.below.visible = !!detail;
+    const left = Math.max(0, Math.floor((this.renderer.width - this.boxWidth) / 2));
+    const top = Math.max(0, Math.floor((this.renderer.height - height - below) / 3));
+    Object.assign(this.popup.node, { left, top });
+    Object.assign(this.below.node, { left, top: top + height });
   }
 
-  /** A pick list. Resolves with the picked value, or null on esc. `/` filters by label. */
+  /** A pick list. Resolves with the picked value, or null on esc. `/` filters by label, unless `filter` is false.
+   * `detail`: a bordered box under the list with more about the row under the cursor. */
   pick<T>(
     title: string,
     items: PickItem<T>[],
     // `start`: the row the cursor starts on (else the current one, else the default).
-    o: { note?: Seg[][]; tone?: Tone; cancel?: string; start?: number } = {},
+    o: { note?: Seg[][]; tone?: Tone; cancel?: string; start?: number; filter?: boolean; detail?: (item: PickItem<T>) => PickDetail | null } = {},
   ): Promise<T | null> {
     return new Promise((resolve) => {
       let filter: string | null = null;
@@ -183,12 +201,17 @@ export class Modals {
           body.push(row);
         });
         if (list.length > ROWS) body.push([dimSeg(`  ${offset + 1}–${Math.min(offset + ROWS, list.length)} of ${list.length}`)]);
+        const here = list[cursor];
         this.paint(
           title,
           body,
           filter !== null
             ? keys(["type", "filter"], ["enter", "pick"], ["esc", "clear"])
-            : keys(["j/k", "move"], ["/", "filter"], ["enter", "pick"], ["esc", o.cancel ?? "back"]),
+            : o.filter === false
+              ? keys(["j/k", "move"], ["enter", "pick"], ["esc", o.cancel ?? "back"])
+              : keys(["j/k", "move"], ["/", "filter"], ["enter", "pick"], ["esc", o.cancel ?? "back"]),
+          undefined,
+          here && o.detail ? o.detail(here) : null,
         );
       };
       const done = (v: T | null) => {
@@ -206,7 +229,7 @@ export class Modals {
               else return done(null);
             } else if (k.name === "down" || (filter === null && k.name === "j")) cursor = Math.min(list.length - 1, cursor + 1);
             else if (k.name === "up" || (filter === null && k.name === "k")) cursor = Math.max(0, cursor - 1);
-            else if (filter === null && k.sequence === "/") filter = "";
+            else if (filter === null && k.sequence === "/" && o.filter !== false) filter = "";
             else if (filter !== null && k.name === "backspace") filter = filter.slice(0, -1);
             else if (filter !== null && printable(k)) {
               filter += k.sequence;

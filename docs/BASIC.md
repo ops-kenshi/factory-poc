@@ -1,0 +1,48 @@
+# v0 spike results (M0)
+
+Results of the M0 spikes from the v0 plan, run on 2026-12-10 with Claude Code 2.1.341 and Bun 1.3.14. Each one is marked **Verified** (observed in a run) or **Open**.
+
+## (a) Bash allow and deny rules in `claude -p`: Verified, they are not enforced here
+
+`claude -p --permission-mode acceptEdits --settings <file>` with an allow rule for `git status` and deny rules for `git log *` and `git commit *` was asked to run `git status`, `git log`, `date` and `git rev-list`, and then to write a file.
+
+- **All four commands ran**, including the denied `git log` and the unlisted `date`. The file write ran too. `permission_denials` was empty.
+- This was the same with and without `--permission-prompts none`, and with and without `--setting-sources project,local`.
+- **Every session reported `"sandbox_enabled": true`.** Adding `"sandbox": {"enabled": false}` to `--settings` did not change that, and all commands still ran. No local managed settings exist (`/Library/Application Support/ClaudeCode` is absent). The source is **Open**: possibly the organization's remote managed settings, since the org also pushes a plugin marketplace.
+
+**What this means for the design:** the stage runs can't rely on permission rules to keep Claude from committing, pushing or running arbitrary commands. Containment is Claude Code's sandbox, and the daemon has to check the results itself:
+- After Development and Testing, the daemon compares `HEAD` with the commit it recorded before the run. If Claude committed, the daemon keeps the changes and makes its own commits from them (a soft reset to the recorded commit, then the normal commit).
+- The Testing gate stays a command the daemon runs itself, outside the sandbox.
+- **Open:** whether the sandbox blocks `git push` and `gh` (its warning says it hides SSH and AWS credentials by default). Test this before M6.
+
+## (b) Prompt on stdin: Verified
+
+`claude -p … < prompt.md` read the whole prompt from stdin in every run. The run script feeds the prompt this way.
+
+## (c) `--json-schema`: Verified
+
+With `--tools ""` and `--json-schema '<schema>'`, the model called a `StructuredOutput` tool. The final `result` event carries the parsed object in **`structured_output`**, and `result` holds the same JSON as text. Work creation reads `structured_output`, then validates it with zod for the checks a schema can't express.
+
+## (d) `--setting-sources project,local`: Open
+
+The test was meant to show that your user allow rule `Bash(git rev-list *)` is dropped. Under the forced sandbox every command runs anyway, so these runs couldn't show it. The flag stays in the run script; it is documented to load only the listed sources.
+
+## (e) OpenTUI suspend/resume around `tmux attach`: Open, needs a person
+
+`packages/tui/scratch/attach-spike.ts` (git-ignored) needs a real terminal:
+
+```sh
+bun packages/tui/scratch/attach-spike.ts   # a = attach, Ctrl-b d = detach, q = quit
+```
+
+Pass if, after each detach, the borders and colours are redrawn, keys still work and no stray characters show.
+
+## (f) The fork under Bun: Verified
+
+`src/clickup/api.ts` from the fork loads under Bun and exports its functions. Without the `CLICKUP_*` env vars it throws a `ZodError` at import, because `config.ts` parses the environment then. M1 removes that side effect.
+
+## Also seen
+
+- The spike runs' stderr warned that an org plugin marketplace couldn't be installed. The session continued.
+- `--restricted` (in `claude --help`) removes command-running tools, ignores user/project/local settings files and limits file tools to the working directories. It may suit Planning and work creation, which only read. **Open:** try it in M4.
+- Cost per spike run with Haiku was under $0.01.

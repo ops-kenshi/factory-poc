@@ -11,3 +11,4 @@ export { Bar } from "./bar.ts";
 export { Popup } from "./popup.ts";
 export { type BrowseResult, Modals, type PickDetail, type PickItem, type TreeItem, type TreeKey, type TreeLevel, type TreeSource } from "./modals.ts";
 export { tildify } from "./browse.ts";
+export { cellSize, decodeImage, fitImage, ImageSlots, MIN_COLUMNS, MIN_ROWS, type ImageSlot } from "./image.ts";

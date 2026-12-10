@@ -13,12 +13,19 @@ import { type Daemon, startDaemon } from "./daemon.ts";
 
 const moved: string[] = [];
 const comments: { card: string; text: string }[] = [];
+// Each card's status in the fake ClickUp; cards start in "ready".
+const live = new Map<string, string>();
 const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
   if (init?.method === "PUT") {
-    moved.push(`${u.pathname.split("/").at(-1)}→${JSON.parse(String(init.body)).status}`);
+    const card = u.pathname.split("/").at(-1)!;
+    const status = JSON.parse(String(init.body)).status;
+    live.set(card, status);
+    moved.push(`${card}→${status}`);
     return Response.json({});
   }
+  const task = u.pathname.match(/\/task\/(\w+)$/);
+  if (task) return Response.json({ id: task[1], status: { status: live.get(task[1]!) ?? "ready" } });
   const comment = u.pathname.match(/\/task\/(\w+)\/comment$/);
   if (comment && init?.method === "POST") {
     comments.push({ card: comment[1]!, text: JSON.parse(String(init.body)).comment_text });
@@ -93,6 +100,7 @@ beforeEach(async () => {
   killed.length = 0;
   moved.length = 0;
   comments.length = 0;
+  live.clear();
   started.length = 0;
   home = realpathSync(mkdtempSync(join(tmpdir(), "factory-go-")));
   repo = join(home, "repo");
@@ -195,6 +203,14 @@ test("go runs the stages in order, commits as the daemon, gates on the tests, an
   expect(gh).not.toContain("Claude Code");
   expect(comments).toEqual([{ card: "c1", text: "Pull request for WO-1 (Add the feature): https://github.com/o/r/pull/7" }]);
   expect(moved).toEqual(["c1→doing", "c1→review"]);
+  // Each ClickUp change is a footprint after the snapshot go made.
+  const [snap] = daemon.db.footprints.snapshots.list(project.id);
+  expect(snap).toMatchObject({ name: "before go WO-1", auto: true, workId: work.id, seq: 0 });
+  expect(daemon.db.footprints.after(project.id, snap!.seq).map((f) => [f.kind, f.before, f.after])).toEqual([
+    ["status", "ready", "doing"],
+    ["comment.create", null, "Pull request for WO-1 (Add the feature): https://github.com/o/r/pull/7"],
+    ["status", "doing", "review"],
+  ]);
   const log = await git(end.worktreePath!, "log", "--format=%s", "main..HEAD");
   expect(log.out.split("\n")).toEqual([":white_check_mark: [PROJ-1] Cover the feature file", ":sparkles: [PROJ-1] Add the feature file"]);
   const files = await git(end.worktreePath!, "ls-tree", "-r", "--name-only", "HEAD");

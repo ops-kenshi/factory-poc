@@ -29,6 +29,8 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
     moved.push([u.pathname.split("/").at(-1)!, JSON.parse(String(init.body)).status]);
     return Response.json({});
   }
+  const one = u.pathname.match(/\/task\/(\w+)$/);
+  if (one) return Response.json(tasks.find((t) => t.id === one[1]));
   if (u.pathname.endsWith("/folder/F1/list")) return Response.json({ lists: [{ id: "L1" }] });
   if (u.pathname.endsWith("/list/L1/task")) return Response.json({ tasks });
   return new Response("not found", { status: 404 });

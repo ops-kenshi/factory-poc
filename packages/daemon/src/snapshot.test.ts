@@ -1,0 +1,134 @@
+// Snapshots end to end against a fake ClickUp: footprints recorded by `tracked`, the restore plan checked against what
+// ClickUp shows now, conflicts left alone unless overwritten, and no restore while a job is open.
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { connect } from "@factory/clickup";
+import type { Project, RestorePreview, RestoreResult, SnapshotTag } from "@factory/core";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type Daemon, startDaemon } from "./daemon.ts";
+import { tracked } from "./footprints.ts";
+
+// The fake ClickUp: statuses per card and comments by id, plus every write made to it.
+let statuses: Map<string, string>;
+let comments: Map<string, { card: string; text: string }>;
+let writes: string[];
+const fakeFetch = async (url: string, init?: RequestInit) => {
+  const u = new URL(url);
+  const method = init?.method ?? "GET";
+  const body = init?.body ? JSON.parse(String(init.body)) : {};
+  let m = u.pathname.match(/\/task\/(\w+)$/);
+  if (m && method === "GET") return Response.json({ id: m[1], status: { status: statuses.get(m[1]!) } });
+  if (m && method === "PUT") {
+    statuses.set(m[1]!, body.status);
+    writes.push(`status ${m[1]} ${body.status}`);
+    return Response.json({});
+  }
+  m = u.pathname.match(/\/task\/(\w+)\/comment$/);
+  if (m && method === "POST") {
+    const id = String(100 + comments.size);
+    comments.set(id, { card: m[1]!, text: body.comment_text });
+    return Response.json({ id: Number(id) });
+  }
+  if (m) return Response.json({ comments: [...comments].filter(([, c]) => c.card === m![1]).map(([id, c]) => ({ id, comment_text: c.text, date: "1" })) });
+  m = u.pathname.match(/\/comment\/(\w+)$/);
+  if (m && method === "DELETE") {
+    comments.delete(m[1]!);
+    writes.push(`delete ${m[1]}`);
+    return Response.json({});
+  }
+  if (m && method === "PUT") {
+    comments.set(m[1]!, { ...comments.get(m[1]!)!, text: body.comment_text });
+    writes.push(`text ${m[1]}`);
+    return Response.json({});
+  }
+  if (u.pathname.endsWith("/folder/F1/list")) return Response.json({ lists: [] });
+  return new Response("not found", { status: 404 });
+};
+
+let home: string;
+let daemon: Daemon;
+let project: Project;
+const api = (path: string, init: RequestInit = {}) =>
+  daemon.fetch(new Request(`http://factory.test${path}`, { ...init, headers: { authorization: `Bearer ${daemon.secret}`, "content-type": "application/json" } }));
+const read = async <T>(res: Response | Promise<Response>) => (await (await res).json()) as T;
+const post = (path: string, b: unknown = {}) => api(path, { method: "POST", body: JSON.stringify(b) });
+
+beforeEach(async () => {
+  statuses = new Map([
+    ["a", "to do"],
+    ["b", "to do"],
+  ]);
+  comments = new Map([["9", { card: "a", text: "someone's note" }]]);
+  writes = [];
+  home = mkdtempSync(join(tmpdir(), "factory-snap-"));
+  daemon = startDaemon(
+    { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
+    { clickup: async () => connect("pk_test", fakeFetch as never), listen: false, loop: false },
+  );
+  project = await read<Project>(post("/projects", { name: "atlas", repoPath: home, settings: { clickup: { folderId: "F1" } } }));
+});
+afterEach(() => {
+  daemon.stop();
+  rmSync(home, { recursive: true, force: true });
+});
+
+test("a restore undoes only the net change, asks about conflicts, and deletes factory's comment", async () => {
+  const snap = await read<SnapshotTag>(post(`/projects/${project.id}/snapshots`, { name: "clean" }));
+  expect(snap.seq).toBe(0);
+
+  const cu = tracked(connect("pk_test", fakeFetch as never).api, daemon.db, { projectId: project.id });
+  await cu.setStatus("a", "ai working");
+  await cu.setStatus("a", "review");
+  expect(await cu.setStatus("a", "review")).toBe(false);
+  const comment = await cu.addComment("a", "PR link");
+  await cu.updateComment("a", comment, "PR link, edited");
+  await cu.setStatus("b", "ai working");
+  // Someone moves b on after factory did.
+  statuses.set("b", "blocked");
+  expect(await read<unknown[]>(api(`/projects/${project.id}/footprints`))).toHaveLength(5);
+
+  writes = [];
+  const plan = await read<RestorePreview>(post(`/snapshots/${snap.id}/restore/plan`));
+  expect(plan.footprints).toBe(5);
+  const byId = Object.fromEntries(plan.checks.map((c) => [c.id, c]));
+  expect(byId["status:a"]).toMatchObject({ state: "ok", to: "to do", expect: "review" });
+  expect(byId[`delete:${comment}`]).toMatchObject({ state: "ok", expect: "PR link, edited" });
+  expect(byId["status:b"]).toMatchObject({ state: "conflict", to: "to do", expect: "ai working", live: "blocked" });
+  // Planning reads only.
+  expect(writes).toEqual([]);
+
+  // A job that isn't finished blocks the restore.
+  const job = daemon.db.jobs.enqueue({ projectId: project.id, type: "tracker.move", maxAttempts: 3, dedupeKey: "x" })!;
+  expect((await post(`/snapshots/${snap.id}/restore`)).status).toBe(409);
+  daemon.db.jobs.setState(job.id, "cancelled");
+
+  // Kept theirs: b stays blocked; a goes back and factory's comment goes, someone's note stays.
+  const first = await read<RestoreResult>(post(`/snapshots/${snap.id}/restore`, { overwrite: [] }));
+  expect(first).toMatchObject({ applied: expect.arrayContaining(["status:a", `delete:${comment}`]), skipped: ["status:b"], failed: [] });
+  expect(writes.sort()).toEqual([`delete ${comment}`, "status a to do"]);
+  expect(statuses.get("b")).toBe("blocked");
+  expect([...comments.keys()]).toEqual(["9"]);
+
+  // What was skipped is offered again; overwritten this time.
+  const again = await read<RestorePreview>(post(`/snapshots/${snap.id}/restore/plan`));
+  expect(again.checks.map((c) => [c.id, c.state])).toEqual([["status:b", "conflict"]]);
+  const second = await read<RestoreResult>(post(`/snapshots/${snap.id}/restore`, { overwrite: ["status:b"] }));
+  expect(second.applied).toEqual(["status:b"]);
+  expect(statuses.get("b")).toBe("to do");
+  expect(daemon.db.footprints.after(project.id, snap.seq)).toEqual([]);
+});
+
+test("snapshots can be made at any footprint and removed", async () => {
+  const cu = tracked(connect("pk_test", fakeFetch as never).api, daemon.db, { projectId: project.id });
+  await cu.setStatus("a", "ai working");
+  const at = daemon.db.footprints.head(project.id);
+  await cu.setStatus("a", "review");
+  const s = await read<SnapshotTag>(post(`/projects/${project.id}/snapshots`, { name: "middle", seq: at }));
+  expect(s.seq).toBe(at);
+  expect((await post(`/projects/${project.id}/snapshots`, { name: " " })).status).toBe(400);
+  const plan = await read<RestorePreview>(post(`/snapshots/${s.id}/restore/plan`));
+  expect(plan.checks).toEqual([expect.objectContaining({ id: "status:a", to: "ai working", state: "ok" })]);
+  expect((await api(`/snapshots/${s.id}`, { method: "DELETE" })).status).toBe(200);
+  expect(await read<unknown[]>(api(`/projects/${project.id}/snapshots`))).toEqual([]);
+});

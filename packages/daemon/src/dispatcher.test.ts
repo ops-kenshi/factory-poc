@@ -110,12 +110,13 @@ test("a change to a card in a live work marks the work", () => {
   expect(rules(event("card.upserted", { cardId: "a" }), snap())).toEqual([]);
 });
 
-test("go makes a pending work active: stages, cards to ai working, then the worktree", () => {
+test("go makes a snapshot, then the work active: stages, cards to ai working, then the worktree", () => {
   const acts = rules(event("work.go_requested", { workId: "w" }), snap({ work: work({ status: "pending" }) }));
-  expect(acts.map((a) => a.kind)).toEqual(["createStages", "workStatus", "enqueue", "enqueue"]);
-  expect(acts[1]).toMatchObject({ status: "active" });
-  expect(acts[2]).toMatchObject({ job: { type: "tracker.move", payload: { to: "ai working" }, maxAttempts: 3 } });
-  expect(acts[3]).toMatchObject({ job: { type: "worktree", workId: "w", dedupeKey: "worktree:w:r1" } });
+  expect(acts.map((a) => a.kind)).toEqual(["snapshot", "createStages", "workStatus", "enqueue", "enqueue"]);
+  expect(acts[0]).toEqual({ kind: "snapshot", projectId: "p", name: "before go WO-3", workId: "w" });
+  expect(acts[2]).toMatchObject({ status: "active" });
+  expect(acts[3]).toMatchObject({ job: { type: "tracker.move", payload: { to: "ai working" }, maxAttempts: 3 } });
+  expect(acts[4]).toMatchObject({ job: { type: "worktree", workId: "w", dedupeKey: "worktree:w:r1" } });
   // Only from pending.
   expect(rules(event("work.go_requested", { workId: "w" }), snap({ work: work({ status: "active" }) }))).toEqual([]);
 });

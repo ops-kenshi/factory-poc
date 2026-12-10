@@ -19,7 +19,9 @@ import {
   type Job,
   type MachineConfig,
   type Project,
+  AGENT_JOB_TYPES,
   type Run,
+  type RunPrompt,
   type Settings,
   type Stage,
   STEPS,
@@ -71,6 +73,8 @@ type JobView = Job & { runs: RunView[] };
 type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
 const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
 const JOB_TABS_DETAIL = ["Overview", "Log"];
+// A Claude job's: also what it was given.
+const CLAUDE_JOB_TABS_DETAIL = ["Overview", "Log", "Prompt"];
 // A comment factory wrote starts with this (stages.ts needsInfoComment).
 const FACTORY_MARK = "[factory]";
 // One line of a comment factory wrote: its mark in its own colour, what it asks of you bold.
@@ -292,6 +296,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   let lastLeft: Exclude<Focus, "detail"> = "cards";
   // The selected job's Log tab.
   let jobLog: string[] = [];
+  // The selected job's last run's prompt (its Prompt tab), by run: it doesn't change.
+  let jobPrompt: { runId: string; got: RunPrompt } | { runId: string; error: string } | null = null;
   // Cards' comments, read when a card is selected (like cards: browsing a card gets its count), kept per card until
   // it changes (its dateUpdated) or the Comments tab is opened again. `scroll`: the first row shown.
   const comments = new Map<string, { at: number; list: CardComment[] } | { at: number; error: string }>();
@@ -417,12 +423,16 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
 
   const renderJob = (j: JobView) => {
     detailP.name = "Job";
-    if (detailP.tabs !== JOB_TABS_DETAIL) {
-      detailP.tabs = JOB_TABS_DETAIL;
-      detailP.tab = 0;
+    const tabs = AGENT_JOB_TYPES.includes(j.type) ? CLAUDE_JOB_TABS_DETAIL : JOB_TABS_DETAIL;
+    if (detailP.tabs !== tabs) {
+      // Same tab on another job, where it has it.
+      const keep = detailP.tabs === JOB_TABS_DETAIL || detailP.tabs === CLAUDE_JOB_TABS_DETAIL ? detailP.tab : 0;
+      detailP.tabs = tabs;
+      detailP.tab = keep < tabs.length ? keep : 0;
     }
     const run = lastRunOf(j);
     const claude = j.runs.some((r) => r.tmuxSession);
+    if (detailP.tab === 2) return renderJobPrompt(j);
     if (detailP.tab === 1) {
       header.content = styled([{ text: plain(jobTitle(j)), bold: true }, dimSeg(`  ${run ? `attempt ${run.attempt} · ${run.outcome}` : "no runs yet"}`)]);
       setDetails(
@@ -459,9 +469,24 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       }
     }
     lines.push([]);
-    if (claude) lines.push([dimSeg("l, then ] for its Log. a attaches to its tmux session while it runs, and for 10 minutes after it ends.")]);
+    if (claude) lines.push([dimSeg("l, then ] for its Log and Prompt. a attaches to its tmux session while it runs, and for 10 minutes after it ends.")]);
     if (j.state === "failed") lines.push([dimSeg("r runs it again.")]);
     setDetails(lines);
+  };
+
+  // What Claude was given: the prompt, then (under a rule) the system prompt, as written for its last run.
+  const renderJobPrompt = (j: JobView) => {
+    const run = lastRunOf(j);
+    header.content = styled([{ text: plain(jobTitle(j)), bold: true }, dimSeg(`  ${run ? `attempt ${run.attempt} · what Claude was given` : "no runs yet"}`)]);
+    if (!run) return setDetails([[dimSeg("It hasn't run yet: its prompt is written when it starts.")]]);
+    const got = jobPrompt?.runId === run.id ? jobPrompt : null;
+    if (!got) return setDetails([[dimSeg("Loading the prompt…")]]);
+    if ("error" in got) return setDetails([[{ text: plain(`Prompt unavailable: ${got.error}`), fg: theme.failure }]]);
+    const section = (title: string, text: string | null): Seg[][] => [
+      [{ text: title, bold: true }],
+      ...(text?.trim() ? text.replace(/\s+$/, "").split("\n").map((l) => (l ? [{ text: plain(l) }] : [])) : [[dimSeg("none")]]),
+    ];
+    setDetails([...section("Prompt", got.got.prompt), [{ text: RULE }], ...section("System prompt", got.got.system)]);
   };
 
   const lastRun = () => {
@@ -524,7 +549,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     if (work) return renderWork(work);
     detailP.name = "Card";
     const card = allCards.find((c) => c.id === cards.selected?.id);
-    const fromOther = detailP.tabs === WORK_TABS_DETAIL || detailP.tabs === JOB_TABS_DETAIL;
+    const fromOther = detailP.tabs === WORK_TABS_DETAIL || detailP.tabs === JOB_TABS_DETAIL || detailP.tabs === CLAUDE_JOB_TABS_DETAIL;
     const got = card ? comments.get(card.id) : undefined;
     const count = got && "list" in got ? got.list.length : 0;
     const tab = fromOther || !card ? 0 : detailP.tab;
@@ -927,6 +952,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
 
   // The selected job's last run, as its Log tab shows it.
   const loadJobLog = async () => {
+    if (detailOf === "job" && detailP.tab === 2) return loadJobPrompt();
     const j = detailOf === "job" && detailP.tab === 1 ? selectedJob() : null;
     const run = j ? lastRunOf(j) : null;
     if (!run?.tmuxSession) {
@@ -940,6 +966,19 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       note = errText(err);
     }
     renderDetail();
+  };
+
+  // The selected job's last run's prompt (once per run).
+  const loadJobPrompt = async () => {
+    const j = selectedJob();
+    const run = j ? lastRunOf(j) : null;
+    if (!run || jobPrompt?.runId === run.id) return renderDetail();
+    try {
+      jobPrompt = { runId: run.id, got: await client.get<RunPrompt>(`/runs/${run.id}/prompt`) };
+    } catch (err) {
+      jobPrompt = { runId: run.id, error: errText(err) };
+    }
+    if (detailOf === "job" && selectedJob()?.id === j!.id) renderDetail();
   };
 
   // Its tmux session: while it runs, and for a while after (the daemon closes it 10 minutes after the run ends).

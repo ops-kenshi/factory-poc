@@ -1,3 +1,2 @@
-// The factory daemon: config, HTTP API + SSE, event log, ClickUp intake.
-export * from "./config.ts";
+// The factory daemon: HTTP API + SSE, event log, ClickUp intake.
 export * from "./daemon.ts";

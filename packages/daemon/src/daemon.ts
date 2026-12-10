@@ -1,9 +1,9 @@
 // Wires the daemon together: db, event log, project intakes and the HTTP API.
 import { type ClickUp, connect, readToken } from "@factory/clickup";
+import { type MachineConfig, statePaths } from "@factory/core";
 import { openDb } from "@factory/db";
 import { mkdirSync } from "node:fs";
 import { ensureSecret } from "./auth.ts";
-import { type DaemonConfig, paths } from "./config.ts";
 import { createEventLog } from "./event-log.ts";
 import { createProjects } from "./projects.ts";
 import { createApi, listen } from "./server.ts";
@@ -15,9 +15,11 @@ export interface DaemonDeps {
   listen?: boolean;
 }
 
+export type DaemonConfig = Pick<MachineConfig, "home" | "port" | "tokenSource" | "syncOverlapMs">;
+
 export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
   mkdirSync(config.home, { recursive: true, mode: 0o700 });
-  const p = paths(config.home);
+  const p = statePaths(config.home);
   const secret = ensureSecret(p.auth);
   const db = openDb(p.db);
   const log = createEventLog(db);

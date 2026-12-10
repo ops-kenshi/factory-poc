@@ -2,8 +2,9 @@
 // own entry (e.g. for a bot account later), which `just preflight` can fill. The token is never written to the db,
 // logs or Claude's environment.
 
-export const TOKEN_SOURCES = ["cards-keychain", "factory-keychain"] as const;
-export type TokenSource = (typeof TOKEN_SOURCES)[number];
+import { TOKEN_SOURCES, type TokenSource } from "@factory/core";
+
+export { TOKEN_SOURCES, type TokenSource };
 
 const KEYCHAIN: Record<TokenSource, { service: string; account: string }> = {
   "cards-keychain": { service: "cards", account: "clickup" },

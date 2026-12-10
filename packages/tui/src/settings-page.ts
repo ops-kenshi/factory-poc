@@ -1,10 +1,23 @@
 // Settings (`,`): the onboarding sections again, for a saved project. Each section is edited on a copy and saved
 // (PATCH) when you pick "Save"; esc leaves it unchanged.
 import { type DaemonClient, type Project, type Settings, type SettingsSection, STEPS } from "@factory/core";
-import { dimSeg, type Modals, plain, theme } from "@factory/tui-kit";
+import { dimSeg, type Modals, type PickDetail, plain, type Seg, theme } from "@factory/tui-kit";
 import { basicsFields, browseFolder, form, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// A label column and a value, for the detail box under the settings list.
+const line = (label: string, value: string | null, w = 18): Seg[] => [dimSeg(label.padEnd(w)), value ? { text: plain(value) } : dimSeg("—")];
+
+// The statuses as a map: triage, then each step, in the order cards go through them.
+function statusRows(c: Settings): Seg[][] {
+  const rows: Seg[][] = [line("triage", c.triage.statuses.length ? c.triage.statuses.join(", ") : "none"), [dimSeg("  ↓")]];
+  STEPS.forEach((s, i) => {
+    rows.push(line(s, c.statuses[s]));
+    if (i < STEPS.length - 1) rows.push([dimSeg("  ↓")]);
+  });
+  return rows;
+}
 
 export async function editSettings(m: Modals, client: DaemonClient, project: Project, o: { alias: string }): Promise<void> {
   let current: Settings;
@@ -28,15 +41,29 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
   let at = 0;
   for (;;) {
     const c = current;
-    const rows: { label: string; hint: string; value: Row }[] = [
-      { label: "ClickUp folder", hint: c.clickup.folderName || c.clickup.folderId || "—", value: "clickup" },
-      { label: "Statuses", hint: [c.triage.statuses.join(", ") || "—", ...STEPS.map((s) => c.statuses[s] ?? "—")].join(" → "), value: "statuses" },
-      { label: "Worktree", hint: c.worktree.enabled ? `on · setup: ${c.worktree.setup || "none"}` : "off", value: "worktree" },
-      { label: "Models", hint: `planning ${c.models.planning.model} · development ${c.models.development.model}`, value: "models" },
-      { label: "Commands", hint: `test: ${c.agent.testCommand || "—"} · sync every ${c.sync.intervalMinutes} min · tag “${c.triage.needsInfoTag || "none"}”`, value: "basics" },
-      { label: "ClickUp token", hint: "kept in the keychain", value: "token" },
+    // What each row holds, shown in the box under the list.
+    const detail: Record<Row, Seg[][]> = {
+      clickup: [[{ text: plain(c.clickup.folderName || c.clickup.folderId || "—") }]],
+      statuses: statusRows(c),
+      worktree: [[{ text: c.worktree.enabled ? `on · setup: ${plain(c.worktree.setup || "none")}` : "off" }]],
+      models: [[{ text: `planning ${c.models.planning.model} · development ${c.models.development.model}` }]],
+      basics: [[{ text: plain(`test: ${c.agent.testCommand || "—"} · sync every ${c.sync.intervalMinutes} min · tag “${c.triage.needsInfoTag || "none"}”`) }]],
+      token: [[{ text: "Kept in the keychain." }]],
+    };
+    const rows: { label: string; value: Row }[] = [
+      { label: "ClickUp folder", value: "clickup" },
+      { label: "Statuses", value: "statuses" },
+      { label: "Worktree", value: "worktree" },
+      { label: "Models", value: "models" },
+      { label: "Commands", value: "basics" },
+      { label: "ClickUp token", value: "token" },
     ];
-    const picked = await m.pick(`Settings · ${project.name}`, rows, { start: at, cancel: "close", note: [[dimSeg(plain(project.repoPath))]] });
+    const picked = await m.pick(`Settings · ${project.name}`, rows, {
+      start: at,
+      cancel: "close",
+      filter: false,
+      detail: (r): PickDetail => ({ title: r.label, rows: detail[r.value] }),
+    });
     if (picked === null) return;
     at = rows.findIndex((r) => r.value === picked);
     const draft = copy();

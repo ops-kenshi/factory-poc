@@ -46,6 +46,12 @@ export interface Card {
   tags: string[];
 }
 
+// What Claude was given for a run (GET /runs/:id/prompt); null where the run has none.
+export interface RunPrompt {
+  prompt: string | null;
+  system: string | null;
+}
+
 // A comment on a card, as GET /projects/:id/cards/:card/comments gives it (newest first).
 export interface CardComment {
   id: string;

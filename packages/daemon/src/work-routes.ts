@@ -11,12 +11,14 @@
 //   GET   /works/:id/artifacts/:kind  the newest artifact of a kind, with its content
 //   GET   /runs/:id/log?lines=n     a run's output as the pane shows it
 import { formatLine } from "@factory/agent";
-import type { ArtifactKind, Run } from "@factory/core";
+import type { ArtifactKind, Run, RunPrompt } from "@factory/core";
 import type { Db } from "@factory/db";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { EventLog } from "./event-log.ts";
 import { HttpError, json, type RouteFn } from "./server.ts";
+
+const PROMPT_MAX = 512 * 1024;
 
 export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
   const { db, log } = o;
@@ -93,6 +95,20 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
       : [];
     // ANSI styling from the pane formatter is dropped: the TUI styles text itself.
     return json({ run, lines: out.slice(-lines).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")) });
+  });
+
+  // What Claude was given for a run: its prompt (prompt.md) and system prompt (system.md); null where the run has none
+  // (a job run in the daemon, or files gone). Each cut at 512 KB.
+  route("GET", "/runs/:id/prompt", ({ params }) => {
+    const run = db.jobs.getRun(params.id!);
+    if (!run) throw new HttpError(404, "No such run");
+    const read = (name: string) => {
+      const file = join(run.dir, name);
+      if (!existsSync(file)) return null;
+      const text = readFileSync(file, "utf8");
+      return text.length > PROMPT_MAX ? `${text.slice(0, PROMPT_MAX)}\n… (cut at 512 KB)` : text;
+    };
+    return json({ prompt: read("prompt.md"), system: read("system.md") } satisfies RunPrompt);
   });
 
   route("GET", "/projects/:id/works", ({ params }) => json(db.works.list(project(params.id!).id)));

@@ -213,7 +213,11 @@ test("pick's detail box follows the cursor under the list; with filter off, / do
     { label: "Folder", value: "f" },
     { label: "Statuses", value: "s" },
   ];
-  const r = m.pick("Settings", items, { filter: false, detail: (i) => ({ title: `${i.label} box`, rows: [[{ text: `about ${i.value}` }]] }) });
+  // The second row's detail is taller: the list mustn't move for it.
+  const r = m.pick("Settings", items, {
+    filter: false,
+    detail: (i) => ({ title: `${i.label} box`, rows: [[{ text: `about ${i.value}` }], ...(i.value === "s" ? [[], [], [], [], []] : [])] }),
+  });
   let f = await frame();
   const lines = f.split("\n");
   const list = lines.findIndex((l) => l.includes("Settings"));
@@ -224,6 +228,7 @@ test("pick's detail box follows the cursor under the list; with filter off, / do
   t.mockInput.pressKey("/");
   t.mockInput.pressKey("j");
   f = await frame();
+  expect(f.split("\n").findIndex((l) => l.includes("Settings"))).toBe(list);
   expect(f).toContain("Statuses box");
   expect(f).toContain("about s");
   t.mockInput.pressEnter();

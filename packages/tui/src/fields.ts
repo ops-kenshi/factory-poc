@@ -14,7 +14,7 @@ import {
   WORKTREE_TARGET_MS,
   type WorktreeTry,
 } from "@factory/core";
-import { dimSeg, type Modals, type PickItem, plain, type Seg, theme } from "@factory/tui-kit";
+import { dimSeg, type Modals, type PickItem, plain, type Seg, theme, type TreeSource } from "@factory/tui-kit";
 
 export type Field = { label: string; value: () => string; edit: () => Promise<void> };
 
@@ -86,41 +86,44 @@ export async function choose<T extends string>(m: Modals, title: string, options
 // ---------- ClickUp ----------
 
 // Workspace → space → folder. A step with one choice is skipped. Resolves null on esc at the first step.
+// The ClickUp folder, in a tree like the folder browser: workspaces › spaces › folders, the parent level on the
+// left and a preview on the right (a space's folders, a folder's lists). Starts inside the workspace when there's
+// only one.
 export async function browseFolder(m: Modals, client: DaemonClient): Promise<{ teamId: string; folder: SetupFolder } | null> {
-  const load = async <T>(text: string, path: string): Promise<T | null> => {
-    try {
-      return await m.busy("ClickUp", text, client.get<T>(path));
-    } catch (err) {
-      await m.message("ClickUp", [[{ text: plain(errText(err)), fg: theme.failure }]]);
-      return null;
-    }
-  };
-  const one = async <T extends SetupNode>(title: string, nodes: T[], hint?: (n: T) => string): Promise<T | null> => {
-    if (nodes.length === 1) return nodes[0]!;
-    if (!nodes.length) {
-      await m.message(title, [[{ text: "There's nothing here.", fg: theme.waiting }]]);
-      return null;
-    }
-    return m.pick(title, nodes.map((n) => ({ label: n.name, hint: hint?.(n), value: n })));
-  };
-  for (;;) {
-    const teams = await load<SetupNode[]>("Loading workspaces…", "/setup/clickup/teams");
-    if (!teams) return null;
-    const team = await one("ClickUp workspace", teams);
-    if (!team) return null;
-    const spaces = await load<SetupNode[]>("Loading spaces…", `/setup/clickup/teams/${team.id}/spaces`);
-    if (!spaces) return null;
-    const space = await one("Space", spaces);
-    if (!space) {
-      if (teams.length > 1) continue;
-      return null;
-    }
-    const folders = await load<SetupFolder[]>("Loading folders…", `/setup/clickup/spaces/${space.id}/folders`);
-    if (!folders) return null;
-    const folder = await one("Folder", folders, (f) => `${f.lists.length} list${f.lists.length === 1 ? "" : "s"}`);
-    if (folder) return { teamId: team.id, folder };
-    if (spaces.length === 1 && teams.length === 1) return null;
+  let teams: SetupNode[];
+  try {
+    teams = await m.busy("ClickUp", "Loading workspaces…", client.get<SetupNode[]>("/setup/clickup/teams"));
+  } catch (err) {
+    await m.message("ClickUp", [[{ text: plain(errText(err)), fg: theme.failure }]]);
+    return null;
   }
+  const folders = new Map<string, SetupFolder>();
+  const lists = (n: number) => `${n} list${n === 1 ? "" : "s"}`;
+  const source: TreeSource = {
+    children: async (path) => {
+      if (path.length === 0) return { items: teams.map((t) => ({ id: t.id, label: t.name, open: true })) };
+      if (path.length === 1) {
+        const spaces = await client.get<SetupNode[]>(`/setup/clickup/teams/${path[0]!.id}/spaces`);
+        return { items: spaces.map((s) => ({ id: s.id, label: s.name, open: true })) };
+      }
+      const found = await client.get<SetupFolder[]>(`/setup/clickup/spaces/${path[1]!.id}/folders`);
+      for (const f of found) folders.set(f.id, f);
+      return { items: found.map((f) => ({ id: f.id, label: f.name, tag: lists(f.lists.length), pick: true })) };
+    },
+    where: (path) => (path.length ? path.map((p) => p.label).join(" › ") : "ClickUp"),
+    // A folder's preview is its lists.
+    preview: (path, item) => {
+      if (path.length < 2) return null;
+      const f = folders.get(item.id);
+      if (!f) return null;
+      return f.lists.length ? f.lists.map((l) => [{ text: plain(l.name) }]) : [[dimSeg("no lists in this folder")]];
+    },
+  };
+  const start = teams.length === 1 ? [{ id: teams[0]!.id, label: teams[0]!.name, open: true }] : [];
+  return m.tree("Which ClickUp folder?", source, {
+    start,
+    pick: (path, item) => ({ teamId: path[0]!.id, folder: folders.get(item.id)! }),
+  });
 }
 
 export async function loadStatuses(m: Modals, client: DaemonClient, folderId: string, listIds: string[]): Promise<SetupStatuses | null> {

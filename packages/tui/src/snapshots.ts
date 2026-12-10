@@ -28,7 +28,8 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : String(e
 // The row standing for "before any footprint", where a snapshot at seq 0 sits.
 const START = "start";
 
-const KIND: Record<Footprint["kind"], string> = { status: "status", "comment.create": "comment +", "comment.edit": "comment ~" };
+const KIND: Record<Footprint["kind"], string> = { status: "status", "comment.create": "comment +", "comment.edit": "comment ~", "tag.add": "tag +", "tag.remove": "tag −" };
+const isTag = (k: Footprint["kind"]) => k === "tag.add" || k === "tag.remove";
 const quote = (s: string | null, n = 40) => (s === null ? "—" : `“${s.length > n ? `${s.slice(0, n - 1)}…` : s}”`);
 
 export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _config: MachineConfig, o: { onQuit: () => void }) {
@@ -107,7 +108,14 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
     list.empty = project ? "" : "No project yet.";
     const rows = footprints.map((f) => {
       const work = f.workId ? works.get(f.workId) : undefined;
-      const change = f.kind === "status" ? `${f.before ?? "—"} → ${f.after}` : f.kind === "comment.create" ? quote(f.after, 30) : `${quote(f.before, 14)} → ${quote(f.after, 14)}`;
+      const change =
+        f.kind === "status"
+          ? `${f.before ?? "—"} → ${f.after}`
+          : isTag(f.kind)
+            ? f.target.slice(4)
+            : f.kind === "comment.create"
+              ? quote(f.after, 30)
+              : `${quote(f.before, 14)} → ${quote(f.after, 14)}`;
       return {
         id: f.id,
         time: () => timeCell("finished", Date.now() - f.at),
@@ -138,13 +146,14 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
       lines.push([{ text: plain(cardLabel(f.cardId)), bold: true }], []);
       lines.push(row("Change", [{ text: KIND[f.kind] }]));
       if (f.kind === "status") lines.push(row("Status", [{ text: plain(f.before ?? "—") }, dimSeg(" → "), { text: plain(f.after ?? "—"), bold: true }]));
+      else if (isTag(f.kind)) lines.push(row("Tag", [{ text: plain(f.target.slice(4)), bold: true }, dimSeg(f.kind === "tag.add" ? "  added" : "  taken off")]));
       else lines.push(row("Comment", [dimSeg(`#${f.target}`)]));
       if (work) lines.push(row("Work", [{ text: plain(`WO-${work.number} ${work.title}`) }]));
       lines.push(row("When", [{ text: new Date(f.at).toLocaleString() }]));
       lines.push(row("State", f.undoneAt ? [dimSeg(`undone ${new Date(f.undoneAt).toLocaleString()}`)] : [{ text: "in ClickUp", fg: theme.focus }]));
       const tags = tagsAt(f.seq);
       if (tags.length) lines.push(row("Snapshots", [{ text: plain(tags.map((t) => `${t.name}${t.auto ? " (auto)" : ""}`).join(", ")) }]));
-      if (f.kind !== "status") {
+      if (f.kind !== "status" && !isTag(f.kind)) {
         if (f.before !== null) lines.push([], [dimSeg("Before")], ...plain(f.before).split("\n").map((l): Seg[] => [{ text: l }]));
         lines.push([], [dimSeg(f.kind === "comment.create" ? "Factory wrote" : "After")], ...plain(f.after ?? "").split("\n").map((l): Seg[] => [{ text: l }]));
       }
@@ -262,9 +271,11 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
     const what: Seg[] =
       c.kind === "status"
         ? [{ text: `status ${plain(c.expect)}` }, dimSeg(" → "), { text: plain(c.to), bold: true }]
-        : c.kind === "delete"
-          ? [{ text: "delete comment " }, dimSeg(quote(plain(c.expect), 30))]
-          : [{ text: "comment back to " }, dimSeg(quote(plain(c.to), 30))];
+        : c.kind === "tag"
+          ? [{ text: c.to === "off" ? "take tag off " : "put tag back " }, { text: plain(c.tag), bold: true }]
+          : c.kind === "delete"
+            ? [{ text: "delete comment " }, dimSeg(quote(plain(c.expect), 30))]
+            : [{ text: "comment back to " }, dimSeg(quote(plain(c.to), 30))];
     const state: Seg[] =
       c.state === "conflict"
         ? [{ text: `  changed since: now ${quote(c.live === null ? null : plain(c.live), 24)}`, fg: theme.waiting }]
@@ -321,7 +332,18 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
         [dimSeg("factory left  "), { text: quote(plain(c.expect), 60) }],
         [dimSeg("it's now      "), { text: quote(c.live === null ? null : plain(c.live), 60), fg: theme.waiting }],
         [],
-        [{ text: c.kind === "status" ? `Overwrite sets it to ${quote(plain(c.to))}.` : c.kind === "delete" ? "Overwrite deletes the comment, with the edits made since." : `Overwrite puts back ${quote(plain(c.to), 60)}.` }],
+        [
+          {
+            text:
+              c.kind === "status"
+                ? `Overwrite sets it to ${quote(plain(c.to))}.`
+                : c.kind === "delete"
+                  ? "Overwrite deletes the comment, with the edits made since."
+                  : c.kind === "tag"
+                    ? `Overwrite ${c.to === "off" ? "takes off" : "puts back"} the tag.`
+                    : `Overwrite puts back ${quote(plain(c.to), 60)}.`,
+          },
+        ],
       ];
       if (await modals.confirm("Someone changed this since", body, "Overwrite", "Keep theirs", { safe: true })) overwrite.push(c.id);
     }

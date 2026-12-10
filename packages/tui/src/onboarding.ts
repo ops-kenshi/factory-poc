@@ -204,6 +204,7 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
       ...STEPS.map((st) => row(`  ${st}`, s.statuses[st] ?? "—")),
       row("Worktrees", s.worktree.enabled ? `on · setup: ${s.worktree.setup || "none"}` : "off"),
       row("Test command", s.agent.testCommand),
+      row("Needs-info tag", s.triage.needsInfoTag || "none"),
       row("Sync", `every ${s.sync.intervalMinutes} min`),
     ];
     const picked = await m.pick("Ready to add the project", [

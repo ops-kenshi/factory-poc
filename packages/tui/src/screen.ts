@@ -149,7 +149,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const works = new RowList(renderer);
   worksP.add(works.node);
   worksP.scrollsWith(works);
-  const cardsP = new Panel(renderer, { name: "Cards", key: "3", tabs: ["Unassigned", "Needs you", "All"], box: { flexGrow: 3 } });
+  const cardsP = new Panel(renderer, { name: "Cards", key: "3", tabs: ["Unassigned", "Needs info", "All"], box: { flexGrow: 3 } });
   const cards = new RowList(renderer);
   cardsP.add(cards.node);
   cardsP.scrollsWith(cards);
@@ -218,7 +218,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
           ? `No cards in ${intake().map((s) => `“${s}”`).join(", ")} waiting for a work.`
           : "Set the “ready for ai” status in settings (,)."
         : cardsP.tab === 1
-          ? "Nothing waits on you."
+          ? "No card lacks information."
           : sync?.lastFinishedAt
             ? "The folder has no cards."
             : "The first sync is running…";
@@ -359,7 +359,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       row("Link", card.url),
       row("Work", card.workNumber ? `WO-${card.workNumber}` : "none yet"),
       ...(card.triage
-        ? [[], [{ text: card.triage === "needs_human" ? "Needs you: " : "Ignored: ", fg: theme.waiting, bold: true }, { text: plain(card.triageNote ?? "") }]]
+        ? [[], [{ text: card.triage === "needs_human" ? "Needs info: " : "Ignored: ", fg: theme.waiting, bold: true }, { text: plain(card.triageNote ?? "") }]]
         : []),
       [],
       [dimSeg(card.triage === "needs_human" ? "Answer on the card in ClickUp; its next change is grouped again. o opens it." : "o opens it in the browser.")],

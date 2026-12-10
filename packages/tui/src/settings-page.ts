@@ -33,7 +33,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
       { label: "Statuses", hint: [c.triage.statuses.join(", ") || "—", ...STEPS.map((s) => c.statuses[s] ?? "—")].join(" → "), value: "statuses" },
       { label: "Worktree", hint: c.worktree.enabled ? `on · setup: ${c.worktree.setup || "none"}` : "off", value: "worktree" },
       { label: "Models", hint: `planning ${c.models.planning.model} · development ${c.models.development.model}`, value: "models" },
-      { label: "Commands", hint: `test: ${c.agent.testCommand || "—"} · sync every ${c.sync.intervalMinutes} min`, value: "basics" },
+      { label: "Commands", hint: `test: ${c.agent.testCommand || "—"} · sync every ${c.sync.intervalMinutes} min · tag “${c.triage.needsInfoTag || "none"}”`, value: "basics" },
       { label: "ClickUp token", hint: "kept in the keychain", value: "token" },
     ];
     const picked = await m.pick(`Settings · ${project.name}`, rows, { start: at, cancel: "close", note: [[dimSeg(plain(project.repoPath))]] });
@@ -67,7 +67,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
         if (await form(m, "Model per job", modelFields(m, draft), { done: "Save" })) await save(draft, ["models"]);
         break;
       case "basics":
-        if (await form(m, "Commands", basicsFields(m, draft), { done: "Save" })) await save(draft, ["git", "agent", "sync", "delivery"]);
+        if (await form(m, "Commands", basicsFields(m, draft), { done: "Save" })) await save(draft, ["git", "agent", "sync", "delivery", "triage"]);
         break;
       case "token":
         await m.message("ClickUp token", [

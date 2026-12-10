@@ -297,5 +297,11 @@ export function basicsFields(m: Modals, draft: Settings): Field[] {
       { validate: (s) => (Number(s) > 0 ? null : "A number of minutes above 0.") },
     ),
     toggleField("Draft PRs", () => draft.delivery.draftPr, (v) => (draft.delivery.draftPr = v)),
+    textField(m, "Needs-info tag", () => draft.triage.needsInfoTag, (v) => (draft.triage.needsInfoTag = v.trim()), {
+      note: [
+        [dimSeg("Put on cards grouping couldn't take for lack of information, with a [factory] comment saying what's missing.")],
+        [dimSeg("Taken off once the card is in a work. Empty: no tag and no comment.")],
+      ],
+    }),
   ];
 }

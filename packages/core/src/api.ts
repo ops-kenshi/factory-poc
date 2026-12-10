@@ -42,6 +42,8 @@ export interface Card {
   triageNote: string | null;
   // The number (WO-n) of the live work it's in, if any.
   workNumber: number | null;
+  // Its ClickUp tags' names, as last synced.
+  tags: string[];
 }
 
 // A comment on a card, as GET /projects/:id/cards/:card/comments gives it (newest first).

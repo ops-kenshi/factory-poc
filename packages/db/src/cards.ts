@@ -27,6 +27,16 @@ type Row = {
   triage: "ignored" | "needs_human" | null;
   triage_note: string | null;
   work_number: number | null;
+  tags_json: string | null;
+};
+
+const tagNames = (json: string | null): string[] => {
+  try {
+    const tags = JSON.parse(json ?? "[]") as { name?: unknown }[];
+    return Array.isArray(tags) ? tags.map((t) => t?.name).filter((n): n is string => typeof n === "string") : [];
+  } catch {
+    return [];
+  }
 };
 
 const toCard = (r: Row): Card => ({
@@ -44,6 +54,7 @@ const toCard = (r: Row): Card => ({
   triage: r.triage,
   triageNote: r.triage_note,
   workNumber: r.work_number,
+  tags: tagNames(r.tags_json),
 });
 
 // "status": stored, but only the status (and the times that move with it) changed, as when factory moves a card; or
@@ -61,7 +72,8 @@ export function cardsRepo(sqlite: Database) {
     CASE WHEN ${triaged} THEN triage END AS triage,
     CASE WHEN ${triaged} THEN triage_note END AS triage_note,
     (SELECT MIN(w.number) FROM work_cards wc JOIN works w ON w.id = wc.work_id
-      WHERE wc.project_id = cards.project_id AND wc.card_id = cards.id AND w.status != 'cancelled') AS work_number`;
+      WHERE wc.project_id = cards.project_id AND wc.card_id = cards.id AND w.status != 'cancelled') AS work_number,
+    json_extract(raw_json, '$.tags') AS tags_json`;
   return {
     // Stores a task if it is new, or newer than the stored copy (by date_updated), or was marked gone.
     upsert(projectId: string, task: CardInput, now = Date.now()): UpsertResult {

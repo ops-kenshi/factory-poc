@@ -14,6 +14,7 @@ import { createRunner } from "./runner.ts";
 import { fireTimers } from "./scheduler.ts";
 import { createApi, listen } from "./server.ts";
 import { setupRoutes } from "./setup.ts";
+import { commentRoutes } from "./comment-routes.ts";
 import { snapshotRoutes } from "./snapshot-routes.ts";
 import { stageHandlers } from "./stages.ts";
 import { workCreationHandler } from "./work-creation.ts";
@@ -128,6 +129,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
       });
       workRoutes(route, { db, log });
       snapshotRoutes(route, { db, log, clickup, projects });
+      commentRoutes(route, { db, clickup });
     },
   });
   const server = deps.listen === false ? null : listen(config.port, fetch);

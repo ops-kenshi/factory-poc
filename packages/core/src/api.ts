@@ -44,6 +44,15 @@ export interface Card {
   workNumber: number | null;
 }
 
+// A comment on a card, as GET /projects/:id/cards/:card/comments gives it (newest first).
+export interface CardComment {
+  id: string;
+  author: string;
+  text: string;
+  // Milliseconds since the epoch.
+  date: number;
+}
+
 export interface SyncState {
   projectId: string;
   source: string;

@@ -42,7 +42,7 @@ beforeEach(() => {
   requests.length = 0;
   home = mkdtempSync(join(tmpdir(), "factory-home-"));
   daemon = startDaemon(
-    { home, port: 0, tokenSource: "env", syncOverlapMs: 100 },
+    { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 100 },
     { clickup: async () => connect("pk_test", fakeFetch), listen: false },
   );
 });

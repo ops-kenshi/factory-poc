@@ -6,18 +6,22 @@
 //                        │  details
 //   keys                                  [ project · synced 2m ago ]
 //
-// Works arrive in M4; for now the Cards panel is live: it reloads on the daemon's events (SSE).
+// Both lists are live: they reload on the daemon's events (SSE).
 import {
   type Card,
   type DaemonClient,
   type FactoryEvent,
+  type Job,
   type MachineConfig,
   type Project,
+  type Run,
   type Settings,
   STEPS,
   type Step,
   type SyncResult,
   type SyncState,
+  type Work,
+  type WorkStatus,
 } from "@factory/core";
 import {
   Bar,
@@ -42,11 +46,49 @@ import { onboard } from "./onboarding.ts";
 import { editSettings } from "./settings-page.ts";
 
 type Focus = "works" | "cards" | "detail";
+type JobView = Job & { runs: Run[] };
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ago = (ms: number) => `${shortDuration(Date.now() - ms)} ago`;
 // Events that change what the Cards panel shows.
-const RELOAD_ON = new Set(["card.upserted", "sync.finished", "sync.failed", "settings.changed", "project.created"]);
+const RELOAD_ON = new Set([
+  "card.upserted",
+  "sync.finished",
+  "sync.failed",
+  "settings.changed",
+  "project.created",
+  "job.enqueued",
+  "job.succeeded",
+  "job.failed",
+  "job.retry_scheduled",
+  "run.started",
+  "run.succeeded",
+  "run.failed",
+  "work.created",
+]);
+
+// Works tabs: which statuses each shows.
+const WORK_TABS: { name: string; statuses: WorkStatus[] }[] = [
+  { name: "Pending", statuses: ["pending"] },
+  { name: "Active", statuses: ["active", "waiting"] },
+  { name: "Done", statuses: ["delivered", "cancelled"] },
+];
+const WORK_PILL = { pending: "pending", active: "running", waiting: "waiting", delivered: "done", cancelled: "gone" } as const;
+
+function workMark(s: WorkStatus): Row["mark"] {
+  switch (s) {
+    case "active":
+      return (n: number) => markSeg("running", n);
+    case "waiting":
+      return markSeg("waiting");
+    case "delivered":
+      return markSeg("done");
+    case "cancelled":
+      return markSeg("gone");
+    default:
+      return undefined;
+  }
+}
 
 // The step a card's status maps to in this project's settings, if any.
 const stepOf = (s: Settings | null, status: string): Step | null =>
@@ -74,12 +116,11 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
   const left = new BoxRenderable(renderer, { flexDirection: "column", width: "42%", minWidth: 34, maxWidth: 72 });
-  const worksP = new Panel(renderer, { name: "Works", key: "1", box: { flexGrow: 1 } });
+  const worksP = new Panel(renderer, { name: "Works", key: "1", tabs: WORK_TABS.map((t) => t.name), box: { flexGrow: 1 } });
   const works = new RowList(renderer);
-  works.empty = "No works yet. Grouping ready-for-ai cards into works comes in M4.";
   worksP.add(works.node);
   worksP.scrollsWith(works);
-  const cardsP = new Panel(renderer, { name: "Cards", key: "2", tabs: ["Ready for AI", "All"], box: { flexGrow: 3 } });
+  const cardsP = new Panel(renderer, { name: "Cards", key: "2", tabs: ["Unassigned", "Needs you", "All"], box: { flexGrow: 3 } });
   const cards = new RowList(renderer);
   cardsP.add(cards.node);
   cardsP.scrollsWith(cards);
@@ -106,6 +147,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   let project: Project | null = null;
   let settings: Settings | null = null;
   let allCards: Card[] = [];
+  let allWorks: Work[] = [];
+  let jobs: JobView[] = [];
+  // What the detail panel shows: the last list moved in.
+  let detailOf: "card" | "work" = "card";
   let sync: SyncState | null = null;
   let connected = true;
   let syncing = false;
@@ -117,8 +162,13 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const shownCards = () => {
     const ready = settings?.statuses["ready for ai"]?.toLowerCase();
     const list = allCards.filter((c) => !c.goneAt);
-    return cardsP.tab === 0 ? list.filter((c) => c.status.toLowerCase() === ready) : list;
+    if (cardsP.tab === 0) return list.filter((c) => c.status.toLowerCase() === ready && c.workNumber === null && c.triage !== "needs_human");
+    if (cardsP.tab === 1) return list.filter((c) => c.triage === "needs_human");
+    return list;
   };
+  const cardById = (id: string) => allCards.find((c) => c.id === id);
+  // The newest work-creation job, if any.
+  const grouping = () => jobs.find((j) => j.type === "work-creation");
 
   // ---------- drawing ----------
   const renderCards = () => {
@@ -126,24 +176,77 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     cards.empty = !project
       ? "No project yet."
       : cardsP.tab === 0
-        ? `No cards in “${settings?.statuses["ready for ai"] ?? "ready for ai"}”. ] shows all.`
-        : sync?.lastFinishedAt
-          ? "The folder has no cards."
-          : "The first sync is running…";
+        ? `No cards in “${settings?.statuses["ready for ai"] ?? "ready for ai"}” waiting for a work.`
+        : cardsP.tab === 1
+          ? "Nothing waits on you."
+          : sync?.lastFinishedAt
+            ? "The folder has no cards."
+            : "The first sync is running…";
     cards.setRows(
       list.map((c) => ({
         id: c.id,
         time: () => timeCell("finished", Date.now() - c.dateUpdated),
         title: c.customId ? `${c.customId} ${c.name}` : c.name,
-        label: cardsP.tab === 1 ? { text: c.status } : undefined,
-        mark: cardMark(stepOf(settings, c.status)),
+        label: cardsP.tab === 2 ? { text: c.workNumber ? `WO-${c.workNumber} · ${c.status}` : c.status } : undefined,
+        mark: c.triage === "needs_human" ? markSeg("waiting") : cardMark(stepOf(settings, c.status)),
       })),
     );
     cardsP.footer = list.length ? `${list.length} card${list.length === 1 ? "" : "s"}` : "";
     renderDetail();
   };
 
+  const renderWorks = () => {
+    const tab = WORK_TABS[worksP.tab]!;
+    const list = allWorks.filter((w) => tab.statuses.includes(w.status));
+    const g = grouping();
+    works.empty = !project
+      ? "No project yet."
+      : g && (g.state === "leased" || g.state === "queued")
+        ? "Grouping ready-for-ai cards into works…"
+        : worksP.tab === 0
+          ? "No pending works. Ready-for-ai cards are grouped after each sync; R regroups."
+          : `No ${tab.name.toLowerCase()} works.`;
+    works.setRows(
+      list.map((w) => ({
+        id: w.id,
+        time: w.status === "pending" ? timeCell("not-run") : () => timeCell("finished", Date.now() - w.updatedAt),
+        title: `WO-${w.number} ${w.title}`,
+        label: { text: `${w.cards.length} card${w.cards.length === 1 ? "" : "s"}${w.cardChanged ? " · changed" : ""}` },
+        mark: workMark(w.status),
+      })),
+    );
+    worksP.footer = list.length ? `${list.length} of ${allWorks.length}` : "";
+  };
+
+  const renderWork = (w: Work) => {
+    detailP.name = `WO-${w.number}`;
+    header.content = styled([
+      ...pill(w.status[0]!.toUpperCase() + w.status.slice(1), pillColor(WORK_PILL[w.status])),
+      { text: " " },
+      { text: plain(w.title), bold: true },
+      dimSeg(`  ${[`${w.cards.length} card${w.cards.length === 1 ? "" : "s"}`, w.branch, `made ${ago(w.createdAt)}`].filter(Boolean).join(" · ")}`),
+    ]);
+    const lines: Seg[][] = [[{ text: plain(w.summary) }], []];
+    if (w.rationale) lines.push([dimSeg(plain(w.rationale))], []);
+    if (w.cardChanged) lines.push([{ text: "A card changed since this work was made.", fg: theme.waiting }], []);
+    if (w.waitingReason) lines.push([{ text: plain(w.waitingReason), fg: theme.waiting }], []);
+    lines.push([dimSeg("Cards")]);
+    for (const wc of w.cards) {
+      const c = cardById(wc.cardId);
+      lines.push([
+        { text: "  " },
+        { text: plain(c ? (c.customId ? `${c.customId} ${c.name}` : c.name) : wc.cardId) },
+        ...(wc.part ? [dimSeg(`  part: ${plain(wc.part)}`)] : []),
+      ]);
+    }
+    if (w.status === "pending") lines.push([], [dimSeg("Going (g) comes with M5.")]);
+    details.content = styled(...lines);
+  };
+
   const renderDetail = () => {
+    const work = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id) : undefined;
+    if (work) return renderWork(work);
+    detailP.name = "Card";
     const card = allCards.find((c) => c.id === cards.selected?.id);
     if (!card) {
       header.content = styled([dimSeg(project ? "No card selected." : "No project yet.")]);
@@ -171,25 +274,34 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       row("Updated", new Date(card.dateUpdated).toLocaleString()),
       row("Synced", ago(card.syncedAt)),
       row("Link", card.url),
+      row("Work", card.workNumber ? `WO-${card.workNumber}` : "none yet"),
+      ...(card.triage
+        ? [[], [{ text: card.triage === "needs_human" ? "Needs you: " : "Ignored: ", fg: theme.waiting, bold: true }, { text: plain(card.triageNote ?? "") }]]
+        : []),
       [],
-      [dimSeg("o opens it in the browser.")],
+      [dimSeg(card.triage === "needs_human" ? "Answer on the card in ClickUp; its next change is grouped again. o opens it." : "o opens it in the browser.")],
     );
   };
 
   const renderBar = () => {
     const k: [string, string][] =
       focus === "detail" ? [["h", "back"], ["o", "open"]] : [["j/k", "move"], ["[/]", "tab"], ["enter", "details"], ["o", "open"]];
-    k.push(["s", "sync"], [",", "settings"], ["p", "projects"], ["q", "quit"]);
+    k.push(["s", "sync"], ["R", "regroup"], [",", "settings"], ["p", "projects"], ["q", "quit"]);
     const state: string[] = [];
     if (project) state.push(project.name);
     if (syncing) state.push("syncing…");
     else if (sync?.lastFinishedAt) state.push(`synced ${ago(sync.lastFinishedAt)}`);
+    const g = grouping();
+    if (g?.state === "leased" || g?.state === "queued") state.push("grouping cards…");
+    else if (g?.state === "waiting") state.push("grouping: retry soon");
     if (note) state.push(note);
     const error = !connected
       ? `daemon not connected (${client.url}): ${config.alias} start`
       : sync?.lastError
         ? `sync failed: ${sync.lastError}`
-        : undefined;
+        : g?.state === "failed"
+          ? `grouping failed: ${(g.lastError ?? "").split("\n")[0]} (R tries again)`
+          : undefined;
     bar.set({ error: error ? plain(error) : undefined, keys: keys(...k), state });
   };
 
@@ -203,24 +315,34 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     cards.focused = f === "cards";
     worksP.node.flexGrow = f === "works" ? 3 : 1;
     cardsP.node.flexGrow = f === "works" ? 1 : 3;
+    if (f !== "detail") {
+      detailOf = f === "works" ? "work" : "card";
+      renderDetail();
+    }
     renderBar();
   };
 
   // ---------- data ----------
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   const reload = async () => {
-    if (!project) return renderCards();
+    if (!project) {
+      renderWorks();
+      return renderCards();
+    }
     try {
       const id = project.id;
-      [settings, allCards, sync] = await Promise.all([
+      [settings, allCards, sync, allWorks, jobs] = await Promise.all([
         client.get<Settings>(`/projects/${id}/settings`),
         client.get<Card[]>(`/projects/${id}/cards`),
         client.get<SyncState>(`/projects/${id}/sync`),
+        client.get<Work[]>(`/projects/${id}/works`),
+        client.get<JobView[]>(`/projects/${id}/jobs?limit=10`),
       ]);
       connected = true;
     } catch (err) {
       note = errText(err);
     }
+    renderWorks();
     renderCards();
     renderBar();
   };
@@ -233,6 +355,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     project = p;
     settings = null;
     allCards = [];
+    allWorks = [];
+    jobs = [];
     sync = null;
     await reload();
   };
@@ -271,8 +395,21 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     else if (picked) await useProject(picked);
   };
 
+  const regroup = async () => {
+    if (!project) return;
+    try {
+      await client.post(`/projects/${project.id}/regroup`);
+      note = "regrouping";
+    } catch (err) {
+      note = errText(err);
+    }
+    renderBar();
+  };
+
   const openCard = () => {
-    const card = allCards.find((c) => c.id === cards.selected?.id);
+    // From a work, its first card.
+    const id = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id)?.cards[0]?.cardId : cards.selected?.id;
+    const card = id ? cardById(id) : undefined;
     if (!card) return;
     try {
       Bun.spawn(["open", card.url], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
@@ -311,7 +448,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         break;
       case "return":
       case "enter":
-        if (focus === "cards" && cards.selected) setFocus("detail");
+        if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected)) setFocus("detail");
         break;
       case "j":
       case "down":
@@ -326,7 +463,14 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         if (focus === "cards") {
           cardsP.setTab(cardsP.tab + (k === "]" ? 1 : -1));
           renderCards();
+        } else if (focus === "works") {
+          worksP.setTab(worksP.tab + (k === "]" ? 1 : -1));
+          renderWorks();
+          renderDetail();
         }
+        break;
+      case "R":
+        void regroup();
         break;
       case "s":
         void syncNow();
@@ -348,7 +492,14 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   renderer.keyInput.on("paste", (e: { bytes: Uint8Array }) => {
     modals.paste(new TextDecoder().decode(e.bytes));
   });
-  cards.onMove = () => renderDetail();
+  cards.onMove = () => {
+    if (focus === "cards") detailOf = "card";
+    renderDetail();
+  };
+  works.onMove = () => {
+    if (focus === "works") detailOf = "work";
+    renderDetail();
+  };
 
   // ---------- start ----------
   client.follow({

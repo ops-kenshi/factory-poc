@@ -30,6 +30,8 @@ export class Panel {
   private _waiting = false;
   private scrollables: Scrollable[] = [];
   private rules: Renderable[] = [];
+  /** Separators inside a child's text (a thread's comments): rows counted from `of`'s top, drawn like rule(). */
+  textRules: { of: Renderable; rows: number[] } | null = null;
 
   constructor(private renderer: CliRenderer, o: PanelOptions) {
     this.name = o.name;
@@ -116,10 +118,12 @@ export class Panel {
     if (tabsW && titleEnd + 1 + tabsW < right) drawSegs(buf, tabs, right - tabsW, y, right);
 
     // Separators joined to the border.
-    for (const r of this.rules) {
-      if (!r.visible || r.y <= y || r.y >= y + h - 1) continue;
-      buf.drawText((heavy ? "┣" : "├") + (heavy ? "━" : "─").repeat(w - 2) + (heavy ? "┫" : "┤"), x, r.y, color);
-    }
+    const join = (row: number) => {
+      if (row <= y || row >= y + h - 1) return;
+      buf.drawText((heavy ? "┣" : "├") + (heavy ? "━" : "─").repeat(w - 2) + (heavy ? "┫" : "┤"), x, row, color);
+    };
+    for (const r of this.rules) if (r.visible) join(r.y);
+    if (this.textRules?.of.visible) for (const n of this.textRules.rows) join(this.textRules.of.y + n);
 
     // Scroll thumbs on the right border, each beside its own rows.
     for (const s of this.scrollables) {

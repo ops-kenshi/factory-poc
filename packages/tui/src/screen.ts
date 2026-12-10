@@ -62,6 +62,8 @@ type JobView = Job & { runs: RunView[] };
 type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
 const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
 const JOB_TABS_DETAIL = ["Overview", "Log"];
+// Marks a row the detail panel draws a separator on (Panel.textRules).
+const RULE = "\u0000rule";
 
 // ---------- jobs ----------
 
@@ -480,6 +482,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   const renderDetail = () => {
+    detailP.textRules = null;
     const job = detailOf === "job" ? selectedJob() : null;
     if (job) return renderJob(job);
     const work = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id) : undefined;
@@ -545,7 +548,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     else {
       rows = [];
       got.list.forEach((c, i) => {
-        if (i) rows.push([], [dimSeg("─".repeat(w))], []);
+        // The rule between two is drawn by the panel, joined to its border; this row is left blank for it.
+        if (i) rows.push([], [{ text: RULE }], []);
         const when = `${new Date(c.date).toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })} · ${ago(c.date)}`;
         const name = plain(c.author);
         const gap = Math.max(2, w - Bun.stringWidth(name) - Bun.stringWidth(when));
@@ -556,7 +560,9 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     }
     const height = Math.max(1, details.height || 20);
     commentScroll = Math.max(0, Math.min(commentScroll, rows.length - height));
-    details.content = styled(...rows.slice(commentScroll, commentScroll + height));
+    const shown = rows.slice(commentScroll, commentScroll + height);
+    detailP.textRules = { of: details, rows: shown.flatMap((r, n) => (r[0]?.text === RULE ? [n] : [])) };
+    details.content = styled(...shown.map((r) => (r[0]?.text === RULE ? [] : r)));
   };
 
   // Reads the card's comments unless they're known for it as it is now; `force` reads them again.

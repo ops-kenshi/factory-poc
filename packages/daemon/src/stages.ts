@@ -2,7 +2,7 @@
 // Development and Testing in tmux, then Delivery (push, PR, card comments and statuses) in the daemon. Claude writes its notes outside the repo (--add-dir); the daemon commits the code
 // itself, undoing any commit Claude made, never committing the files copied in, and runs the test command as the gate.
 import { type AgentSpec, sessionName } from "@factory/agent";
-import type { ClickUp } from "@factory/clickup";
+import type { ClickUp, ClickUpCommentBlock } from "@factory/clickup";
 import { isTriage, type Job, type Run, type Settings, type Work } from "@factory/core";
 import { tracked } from "./footprints.ts";
 import type { Db } from "@factory/db";
@@ -170,15 +170,24 @@ function prText(ctx: Ctx, w: Work, testCommand: string) {
   return { title, body: body.join("\n").trim() };
 }
 
-// The comment on a card grouping couldn't take. It says it's from factory, so people know no one typed it.
-export const needsInfoComment = (questions: string[]) =>
-  [
-    "[factory] This card needs more information before factory can work on it:",
-    "",
-    ...questions.map((q) => `- ${q}`),
-    "",
-    "Add it to the card; factory picks the card up again after its next change. (Automated comment from factory.)",
-  ].join("\n");
+// The comment on a card grouping couldn't take, as ClickUp rich text: "[factory]" and what to do bold, the questions
+// a bulleted list. It says it's from factory, so people know no one typed it.
+export const NEEDS_INFO_HEAD = "This card needs more information before factory can work on it:";
+export const needsInfoComment = (questions: string[]): ClickUpCommentBlock[] => [
+  { text: FACTORY_MARK, attributes: { bold: true } },
+  { text: ` ${NEEDS_INFO_HEAD}` },
+  { text: "\n", attributes: {} },
+  ...questions.flatMap((q) => [{ text: q }, { text: "\n", attributes: { list: { list: "bullet" } } }]),
+  { text: "Add it to the card", attributes: { bold: true } },
+  { text: "; factory picks the card up again after its next change. " },
+  { text: "(Automated comment from factory.)", attributes: { italic: true } },
+  { text: "\n", attributes: {} },
+];
+export const FACTORY_MARK = "[factory]";
+// Whether a comment is factory's needs-info comment asking these questions (its text as ClickUp writes it from the
+// blocks may differ in its list markers, so it's matched by its parts).
+export const isNeedsInfoComment = (text: string, questions: string[]) =>
+  text.startsWith(FACTORY_MARK) && text.includes(NEEDS_INFO_HEAD) && questions.every((q) => text.includes(q));
 
 export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
   return {
@@ -217,8 +226,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         for (const c of cards) byCard.set(c.id, [...(byCard.get(c.id) ?? []), c.question]);
         for (const [cardId, questions] of byCard) {
           await cu.addTag(cardId, tag);
-          const text = needsInfoComment(questions);
-          if (!(await api.getComments(cardId)).some((c) => c.comment_text === text)) await cu.addComment(cardId, text);
+          if (!(await api.getComments(cardId)).some((c) => isNeedsInfoComment(c.comment_text ?? "", questions))) await cu.addComment(cardId, needsInfoComment(questions));
         }
         return { ok: true, summary: { cards: byCard.size, tag } };
       },

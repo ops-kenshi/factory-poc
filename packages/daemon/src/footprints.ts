@@ -1,6 +1,6 @@
 // Every ClickUp write factory makes goes through `tracked`, which records it as a footprint, so a snapshot can be
 // restored. Restoring undoes footprints with the plain API: those calls aren't footprints themselves.
-import type { Api } from "@factory/clickup";
+import type { Api, ClickUpCommentBlock } from "@factory/clickup";
 import { type Footprint, planRestore, type RestoreCheck, type RestoreOp, type RestoreResult } from "@factory/core";
 import type { Db } from "@factory/db";
 
@@ -29,9 +29,16 @@ export function tracked(api: Api, db: Db, who: Who) {
       return true;
     },
 
-    async addComment(cardId: string, text: string): Promise<string> {
+    // Plain text, or rich text as comment blocks. The text recorded is ClickUp's own for it (what a restore compares
+    // with), read back; the blocks' text if it can't be.
+    async addComment(cardId: string, text: string | ClickUpCommentBlock[]): Promise<string> {
       const { id } = await api.addComment(cardId, text);
-      db.footprints.record({ ...who, cardId, kind: "comment.create", target: String(id), before: null, after: text });
+      let after = typeof text === "string" ? text : text.map((b) => b.text ?? "").join("").replace(/\n$/, "");
+      if (typeof text !== "string") {
+        const posted = (await api.getComments(cardId).catch(() => [])).find((c) => String(c.id) === String(id));
+        if (posted) after = posted.comment_text ?? after;
+      }
+      db.footprints.record({ ...who, cardId, kind: "comment.create", target: String(id), before: null, after });
       await touch(cardId);
       return String(id);
     },

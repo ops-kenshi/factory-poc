@@ -11,6 +11,7 @@ export {
   renderTaskMarkdown,
   type Api,
   type Batch,
+  type ClickUpCommentBlock,
   type ClickUpTask,
   type Poller,
   type Select,

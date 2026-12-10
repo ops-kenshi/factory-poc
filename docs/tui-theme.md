@@ -60,6 +60,7 @@ The quiet cursor is the foreground at **14%** on a focused list and **6%** on an
 ```
 
 - **Name:** bold, on the left of the top border. When a key jumps to the panel, the name starts with that key, `[1]─Sessions`, with the `─` in the border's colour. The detail panel is `0`, the others count from `1`.
+- **Factory's main screen:** `[1]─Project` is a one-row panel at the top of the left column, like lazygit's Status panel: the project, `→` its ClickUp folder, and its repo dim. It doesn't grow when focused, and `enter` opens the project list. Below it are `[2]─Works` and `[3]─Cards`; the detail is `[0]`.
 - **Tabs:** on the right, separated by ` · `. The active tab is bold and the rest dim. `[` / `]` step through the focused panel's tabs.
 - **OpenTUI:** a `BoxRenderable` has one plain-string `title`, so the kit doesn't use it. `Panel` paints the name and the tabs onto the top edge in the box's `renderAfter` hook, with `buffer.drawText`, which takes colours and bold per run. Verified in the test renderer. A space drawn with no background keeps the `─` under it, so the kit draws spaces on the terminal's default background.
 
@@ -155,6 +156,7 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
   - `▶`: the cursor in a menu or pick list. That row is bold in the border's colour with no background, and the other rows are indented the same width so the labels line up.
   - ` · current`: dim, after what's current where the cursor isn't on it.
   - `❯`: the default.
+- **Several choices** (`Modals.pickMany`): each row starts with `✓` (bold green) when chosen and a dim `·` when not; `space` toggles, `enter` keeps the choice, `esc` leaves it as it was. A dim `N chosen` row sits under the list.
 - **Screen keys are off while a popup is up**, apart from quit.
 - **Tree browser** (`Modals.tree`), like yazi, for anything picked from a hierarchy: one popup nearly as wide as the screen with three columns, the parent level (where you are bold), the level you're in (`▶` on the cursor), and a preview of the item under the cursor. Where you are is dim at the right end of the top border. A row's tag (`git`, `2 lists`) is dim at the column's right edge, not after the name. Keys: `j/k` move, `l` in, `h` up (the cursor lands on where you came from), `enter` pick (or in, for what can't be picked), `/` filter. In the filter, `ctrl+n/p` move and `esc` goes back to the list, keeping the filter; in the list, `esc` clears a filter first, then goes back. Levels that load show `loading…` until they come.
   - **Folders** (`Modals.browse`): `./` first for picking the folder you're in, repos tagged `git`, a preview of the folder's folders, its files dim, and `git repo · <branch>` in green; `.` dot folders, `~` home, `t` type a path.
@@ -195,7 +197,7 @@ The kit is `packages/tui-kit`:
 - `log.ts`: `OutputLog`;
 - `bar.ts`: the bottom bar;
 - `popup.ts`: the popup box;
-- `modals.ts`: popups that ask and resolve with the answer (pick list, text field, confirm, message, busy, folder browser), one at a time;
+- `modals.ts`: popups that ask and resolve with the answer (pick list, several choices, text field, confirm, message, busy, tree and folder browser), one at a time;
 - `browse.ts`: what the folder browser lists (folders first, repos and their branch);
 - `text.ts`: pills, marks, the time column and `plain()` for untrusted text.
 

@@ -61,3 +61,20 @@ test("tmux names and the attach argv", () => {
   expect(sessionName("fc-my.app:x y")).toBe("fc-my-app-x-y");
   expect(attachArgv("/bin/tmux", "s").slice(0, 3)).toEqual(["env", "-u", "TMUX"]);
 });
+
+test("grouping's answer is shown in full: works with their cards and why, questions, ignored cards with reasons", () => {
+  const input = {
+    version: 1,
+    works: [{ key: "w1", title: "Add SSO", summary: "Adds it.", rationale: "One card.", cards: [{ id: "a", part: null }] }],
+    needs_human: [{ card_ids: ["b"], question: "Which page?" }],
+    ignored: [{ card_id: "c", reason: "A meeting note." }],
+  };
+  const line = JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", name: "StructuredOutput", input }] } });
+  const out = formatLine(line, { cardName: (id) => ({ a: "PROJ-1 Login", b: "PROJ-2 Speed" })[id] ?? null })!.replace(/\x1b\[[0-9;]*m/g, "");
+  expect(out).toContain("Works (1)");
+  expect(out).toContain("why: One card.");
+  expect(out).toContain("· PROJ-1 Login");
+  expect(out).toContain("· PROJ-2 Speed\n    ? Which page?");
+  // No name known: the id.
+  expect(out).toContain("· c\n    A meeting note.");
+});

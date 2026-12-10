@@ -520,9 +520,15 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     ];
     header.content = styled(head);
     const row = (k: string, v: string): Seg[] => [dimSeg(k.padEnd(12)), { text: plain(v) }];
+    // Tags as pills: the needs-info one amber (it waits on someone), the others grey.
+    const needsInfo = settings?.triage.needsInfoTag.trim().toLowerCase();
+    const tagPills: Seg[] = card.tags.length
+      ? card.tags.flatMap((t, i) => [...(i ? [{ text: " " }] : []), ...pill(plain(t), t.toLowerCase() === needsInfo ? theme.waiting : theme.gone)])
+      : [dimSeg("none")];
     setDetails([
       row("Status", card.status),
       row("Step", step ?? "none of factory's steps"),
+      [dimSeg("Tags".padEnd(12)), ...tagPills],
       row("Code", card.customId ?? "—"),
       row("List", card.listId),
       row("Updated", new Date(card.dateUpdated).toLocaleString()),

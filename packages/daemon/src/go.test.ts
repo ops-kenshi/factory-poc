@@ -33,17 +33,25 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
 };
 
 const started: AgentSpec[] = [];
+// tmux sessions the fake launcher has open, and the ones it was asked to close.
+const sessions = new Set<string>();
+const killed: string[] = [];
 const launcher: Launcher = {
   async start(spec) {
     mkdirSync(spec.dir, { recursive: true });
     started.push(spec);
+    sessions.add(spec.session);
     return { tmuxSession: spec.session };
   },
   state: (dir) => {
     const code = readExitCode(dir);
     return code === null ? { state: "running" } : { state: "exited", exitCode: code };
   },
-  kill: () => {},
+  kill: (s) => {
+    killed.push(s);
+    sessions.delete(s);
+  },
+  sessions: () => [...sessions],
 };
 const done = (spec: AgentSpec, exitCode = 0) => {
   writeFileSync(join(spec.dir, "events.jsonl"), `${JSON.stringify({ type: "result", is_error: false, result: "" })}\n`);
@@ -73,7 +81,16 @@ async function until(ok: () => boolean | Promise<boolean>, what: string) {
 }
 const current = () => daemon.db.works.get(work.id)!;
 
+// The daemon on `home`, as `factory start` would run it (without the port and the timer loop).
+const boot = () =>
+  startDaemon(
+    { home: join(home, "state"), port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
+    { clickup: async () => connect("pk_test", fakeFetch as never), listen: false, loop: false, launcher, gh: join(home, "gh") },
+  );
+
 beforeEach(async () => {
+  sessions.clear();
+  killed.length = 0;
   moved.length = 0;
   comments.length = 0;
   started.length = 0;
@@ -107,10 +124,7 @@ esac
   );
   chmodSync(gh, 0o755);
 
-  daemon = startDaemon(
-    { home: join(home, "state"), port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
-    { clickup: async () => connect("pk_test", fakeFetch as never), listen: false, loop: false, launcher, gh },
-  );
+  daemon = boot();
   project = await read<Project>(
     api("/projects", {
       method: "POST",
@@ -247,4 +261,27 @@ test("a split card moves to ready for human only when its other work is delivere
   await until(() => current().status === "delivered", "delivery");
   expect(comments).toHaveLength(1);
   expect(moved).toEqual(["c1→doing"]);
+});
+
+test("a daemon restarted mid-stage finishes the run it left, and closes finished sessions later", async () => {
+  await api(`/works/${work.id}/go`, { method: "POST" });
+  await until(() => started.length === 1, "planning");
+  const plan = started[0]!;
+  daemon.stop();
+  // Planning finishes while the daemon is down.
+  writeFileSync(noteFile(plan), "plan");
+  done(plan);
+  daemon = boot();
+  await until(() => started.length === 2, "development after the restart");
+  expect(daemon.db.works.artifacts(work.id, "plan")[0]?.content).toBe("plan");
+
+  // Planning's session stays open for a while (remain-on-exit), so it can still be read; then it's closed.
+  // A session no run of this db knows is left alone.
+  sessions.add("someone-else");
+  const finishedAt = daemon.db.jobs.runBySession(plan.session)!.finishedAt!;
+  daemon.runner.closeFinished(finishedAt + 60_000);
+  expect(killed).toEqual([]);
+  daemon.runner.closeFinished(finishedAt + 11 * 60_000);
+  expect(killed).toEqual([plan.session]);
+  expect(sessions.has(started[1]!.session)).toBe(true);
 });

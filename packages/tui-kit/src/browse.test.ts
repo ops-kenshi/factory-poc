@@ -124,3 +124,44 @@ test("the tree loads levels asynchronously, goes into what can't be picked, and 
   expect(asked.filter((a) => a === "eng")).toHaveLength(1);
   t.renderer.destroy();
 });
+
+test("in the tree's filter ctrl+n/p move; esc goes back to the list, then clears the filter, then goes back", async () => {
+  const t = await createTestRenderer({ width: 120, height: 24 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  const names = ["alpha", "beta", "jade", "jet", "kilo"];
+  const source = { children: () => ({ items: names.map((n) => ({ id: n, label: n, pick: true })) }), where: () => "top" };
+  const r = m.tree("Pick", source, { pick: (_p, item) => item.id });
+  const frame = async () => {
+    await Bun.sleep(20);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
+  const cursorOn = async () => (await frame()).match(/▶ (\w+)/)?.[1];
+
+  // j and k are typed into the filter, not moves.
+  t.mockInput.pressKey("/");
+  await t.mockInput.typeText("j");
+  expect(await cursorOn()).toBe("jade");
+  t.mockInput.pressKey("n", { ctrl: true });
+  expect(await cursorOn()).toBe("jet");
+  t.mockInput.pressKey("p", { ctrl: true });
+  expect(await cursorOn()).toBe("jade");
+
+  // esc: back to the list, the filter stays and j moves.
+  t.mockInput.pressEscape();
+  expect(await frame()).toContain("esc clear filter");
+  t.mockInput.pressKey("j");
+  expect(await cursorOn()).toBe("jet");
+  expect(await frame()).not.toContain("alpha");
+
+  // esc again: the filter is cleared; once more: the browser closes.
+  t.mockInput.pressEscape();
+  expect(await frame()).toContain("alpha");
+  expect(await frame()).toContain("esc back");
+  t.mockInput.pressEscape();
+  expect(await r).toBeNull();
+  t.renderer.destroy();
+});

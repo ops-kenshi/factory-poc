@@ -106,13 +106,18 @@ test("go makes a pending work active: stages, cards to ai working, then the work
   expect(rules(event("work.go_requested", { workId: "w" }), snap({ work: work({ status: "active" }) }))).toEqual([]);
 });
 
-test("each finished step queues the next, and testing leaves the work waiting for delivery", () => {
+test("each finished step queues the next, and delivery makes the work delivered", () => {
   const w = work({});
   const next = (type: string) => rules(event("run.succeeded", { jobId: "j" }), snap({ job: job({ type, workId: "w" }), work: w }));
   expect(next("worktree").map((a) => (a.kind === "enqueue" ? a.job.type : a.kind))).toEqual(["jobState", "planning"]);
   expect(next("planning").map((a) => (a.kind === "enqueue" ? a.job.type : a.kind))).toEqual(["jobState", "stage", "development"]);
   expect(next("development").find((a) => a.kind === "enqueue")).toMatchObject({ job: { type: "testing", maxAttempts: 2 } });
-  expect(next("testing").at(-1)).toMatchObject({ kind: "workStatus", status: "waiting" });
+  // Delivery runs in the daemon: three attempts, like the other shell jobs.
+  expect(next("testing").find((a) => a.kind === "enqueue")).toMatchObject({ job: { type: "delivery", maxAttempts: 3 } });
+  expect(next("delivery").slice(1)).toEqual([
+    { kind: "stage", workId: "w", name: "delivery", state: "passed" },
+    { kind: "workStatus", workId: "w", status: "delivered", event: { kind: "work.delivered", source: "dispatcher" } },
+  ]);
   // Moving the cards leads nowhere by itself.
   expect(next("tracker.move").map((a) => a.kind)).toEqual(["jobState"]);
   // A cancelled work goes no further.

@@ -1,21 +1,32 @@
-// "go" end to end on a throwaway repo: cards move to "ai working", the worktree is made, and Planning, Development
-// and Testing run through a fake launcher ("Claude" is the test). The daemon's commits, the gate and failures.
+// "go" end to end on a throwaway repo with a bare repo as origin: cards move to "ai working", the worktree is made,
+// Planning, Development and Testing run through a fake launcher ("Claude" is the test), and Delivery pushes and opens
+// the PR through a stand-in gh. The daemon's commits, the gate, failures and Delivery run twice.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { type AgentSpec, type Launcher, readExitCode } from "@factory/agent";
 import { connect } from "@factory/clickup";
 import type { Project, Work } from "@factory/core";
 import { git } from "@factory/git";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Daemon, startDaemon } from "./daemon.ts";
 
 const moved: string[] = [];
+const comments: { card: string; text: string }[] = [];
 const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
   if (init?.method === "PUT") {
     moved.push(`${u.pathname.split("/").at(-1)}→${JSON.parse(String(init.body)).status}`);
     return Response.json({});
+  }
+  const comment = u.pathname.match(/\/task\/(\w+)\/comment$/);
+  if (comment && init?.method === "POST") {
+    comments.push({ card: comment[1]!, text: JSON.parse(String(init.body)).comment_text });
+    return Response.json({ id: comments.length });
+  }
+  if (comment) {
+    const mine = comments.filter((c) => c.card === comment[1]).map((c, i) => ({ id: String(i), comment_text: c.text, date: "1" }));
+    return Response.json({ comments: mine });
   }
   if (u.pathname.endsWith("/folder/F1/list")) return Response.json({ lists: [] });
   return new Response("not found", { status: 404 });
@@ -43,6 +54,7 @@ const noteFile = (spec: AgentSpec) => spec.prompt.match(/Write the \w+ to: (.+)/
 
 let home: string;
 let repo: string;
+let ghLog: string;
 let daemon: Daemon;
 let project: Project;
 let work: Work;
@@ -63,6 +75,7 @@ const current = () => daemon.db.works.get(work.id)!;
 
 beforeEach(async () => {
   moved.length = 0;
+  comments.length = 0;
   started.length = 0;
   home = realpathSync(mkdtempSync(join(tmpdir(), "factory-go-")));
   repo = join(home, "repo");
@@ -74,10 +87,29 @@ beforeEach(async () => {
   await git(repo, "commit", "-q", "-m", "init");
   // Untracked and not ignored: copied into the worktree, and must never be committed.
   writeFileSync(join(repo, ".env"), "NAME=value\n");
+  await git(home, "init", "-q", "--bare", "-b", "main", join(home, "origin.git"));
+  await git(repo, "remote", "add", "origin", join(home, "origin.git"));
+  await git(repo, "push", "-q", "origin", "main");
+
+  // A stand-in gh: no PR until one is created; each call's arguments are logged, one per line.
+  ghLog = join(home, "gh.log");
+  const gh = join(home, "gh");
+  const made = join(home, "gh-pr-made");
+  writeFileSync(
+    gh,
+    `#!/bin/sh
+for a in "$@"; do printf '%s\\n' "$a"; done >> '${ghLog}'; echo --- >> '${ghLog}'
+case "$1 $2" in
+  "pr view") [ -f '${made}' ] && { echo "OPEN https://github.com/o/r/pull/7"; exit 0; }; echo "no pull requests found" >&2; exit 1 ;;
+  "pr create") touch '${made}'; echo "https://github.com/o/r/pull/7" ;;
+esac
+`,
+  );
+  chmodSync(gh, 0o755);
 
   daemon = startDaemon(
     { home: join(home, "state"), port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
-    { clickup: async () => connect("pk_test", fakeFetch as never), listen: false, loop: false, launcher },
+    { clickup: async () => connect("pk_test", fakeFetch as never), listen: false, loop: false, launcher, gh },
   );
   project = await read<Project>(
     api("/projects", {
@@ -102,7 +134,7 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-test("go runs the stages in order, commits as the daemon, and gates on the tests", async () => {
+test("go runs the stages in order, commits as the daemon, gates on the tests, and delivers", async () => {
   expect((await api(`/works/${work.id}/go`, { method: "POST" })).status).toBe(202);
   await until(() => started.length === 1, "planning to start");
   expect(moved).toEqual(["c1→doing"]);
@@ -135,11 +167,20 @@ test("go runs the stages in order, commits as the daemon, and gates on the tests
   writeFileSync(join(tst.cwd, "feature.test.txt"), "ok\n");
   writeFileSync(noteFile(tst), "Cover the feature file\n\nAll green.");
   done(tst);
-  await until(() => current().status === "waiting", "the work to finish testing");
+  await until(() => current().status === "delivered", "the work to be delivered");
 
   const end = current();
-  expect(end.waitingReason).toContain("Tested");
-  expect(end.stages.map((s) => s.state)).toEqual(["passed", "passed", "passed", "pending"]);
+  expect(end.stages.map((s) => s.state)).toEqual(["passed", "passed", "passed", "passed"]);
+  expect(end.prUrl).toBe("https://github.com/o/r/pull/7");
+  // The branch is on origin, with the daemon's two commits.
+  expect((await git(join(home, "origin.git"), "rev-parse", end.branch!)).out).toBe((await git(end.worktreePath!, "rev-parse", "HEAD")).out);
+  const gh = readFileSync(ghLog, "utf8");
+  expect(gh).toContain("pr\ncreate\n--base\nmain\n--head\nfactory/wo-1-add-the-feature\n--title\n[PROJ-1] Add the feature\n--body\nAdds it.");
+  expect(gh).toContain("**[PROJ-1] Add the feature**");
+  expect(gh).toContain("Added feature.txt.");
+  expect(gh).not.toContain("Claude Code");
+  expect(comments).toEqual([{ card: "c1", text: "Pull request for WO-1 (Add the feature): https://github.com/o/r/pull/7" }]);
+  expect(moved).toEqual(["c1→doing", "c1→review"]);
   const log = await git(end.worktreePath!, "log", "--format=%s", "main..HEAD");
   expect(log.out.split("\n")).toEqual([":white_check_mark: [PROJ-1] Cover the feature file", ":sparkles: [PROJ-1] Add the feature file"]);
   const files = await git(end.worktreePath!, "ls-tree", "-r", "--name-only", "HEAD");
@@ -147,6 +188,16 @@ test("go runs the stages in order, commits as the daemon, and gates on the tests
   const plan2 = await read<{ content: string }>(api(`/works/${work.id}/artifacts/plan`));
   expect(plan2.content).toContain("Add it.");
   expect((await read<{ ref: string }>(api(`/works/${work.id}/artifacts/test_log`))).ref).toBe("0");
+
+  // Delivery again (a retry after a later step failed): the PR is reused and the card isn't commented twice.
+  const delivery = daemon.db.jobs.ofWork(work.id).find((j) => j.type === "delivery")!;
+  daemon.db.jobs.setState(delivery.id, "failed");
+  daemon.db.works.setStatus(work.id, "waiting");
+  await api(`/works/${work.id}/retry`, { method: "POST" });
+  await until(() => current().status === "delivered", "the second delivery");
+  expect(readFileSync(ghLog, "utf8").match(/^create$/gm)).toHaveLength(1);
+  expect(comments).toHaveLength(1);
+  expect(daemon.db.works.artifacts(work.id, "pr")).toHaveLength(1);
 });
 
 test("a failing gate is retried with its output, then the work waits; retry and cancel", async () => {
@@ -179,4 +230,21 @@ test("a failing gate is retried with its output, then the work waits; retry and 
 test("go needs a pending work and the settings it uses", async () => {
   await api(`/works/${work.id}/go`, { method: "POST" });
   expect((await api(`/works/${work.id}/go`, { method: "POST" })).status).toBe(409);
+});
+
+test("a split card moves to ready for human only when its other work is delivered too", async () => {
+  daemon.db.works.create(project.id, { title: "The other part", summary: "", rationale: "", cards: [{ cardId: "c1", part: "the rest" }], contextSnapshot: "" });
+  await api(`/works/${work.id}/go`, { method: "POST" });
+  await until(() => started.length === 1, "planning");
+  writeFileSync(noteFile(started[0]!), "plan");
+  done(started[0]!);
+  await until(() => started.length === 2, "development");
+  writeFileSync(join(started[1]!.cwd, "feature.txt"), "x\n");
+  done(started[1]!);
+  await until(() => started.length === 3, "testing");
+  writeFileSync(join(started[2]!.cwd, "feature.test.txt"), "ok\n");
+  done(started[2]!);
+  await until(() => current().status === "delivered", "delivery");
+  expect(comments).toHaveLength(1);
+  expect(moved).toEqual(["c1→doing"]);
 });

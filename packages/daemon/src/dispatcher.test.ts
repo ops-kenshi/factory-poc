@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { type Card, defaultSettings, type FactoryEvent, type Job, type Settings } from "@factory/core";
+import { type Card, defaultSettings, type FactoryEvent, type Job, type Settings, type Work } from "@factory/core";
 import { cardSetKey, rules, type Snapshot } from "./dispatcher.ts";
 
 const event = (kind: string, more: Partial<FactoryEvent> = {}): FactoryEvent => ({
@@ -36,7 +36,9 @@ const job = (o: Partial<Job>): Job => ({
   ...o,
 });
 
-function snap(o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean } = {}): Snapshot {
+const work = (o: Partial<Work> = {}) => ({ id: "w", projectId: "p", number: 3, status: "active", cards: [], stages: [], ...o }) as Work;
+
+function snap(o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null } = {}): Snapshot {
   const s = defaultSettings();
   s.statuses["ready for ai"] = "ready for ai";
   return {
@@ -45,6 +47,7 @@ function snap(o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job
     openJobs: () => o.open ?? [],
     job: () => o.job ?? null,
     inLiveWork: () => o.inWork ?? false,
+    work: () => o.work ?? null,
   };
 }
 
@@ -91,4 +94,53 @@ test("a proposal is checked again before works are written", () => {
 test("a change to a card in a live work marks the work", () => {
   expect(rules(event("card.upserted", { cardId: "a" }), snap({ inWork: true }))).toEqual([{ kind: "markCardChanged", projectId: "p", cardId: "a" }]);
   expect(rules(event("card.upserted", { cardId: "a" }), snap())).toEqual([]);
+});
+
+test("go makes a pending work active: stages, cards to ai working, then the worktree", () => {
+  const acts = rules(event("work.go_requested", { workId: "w" }), snap({ work: work({ status: "pending" }) }));
+  expect(acts.map((a) => a.kind)).toEqual(["createStages", "workStatus", "enqueue", "enqueue"]);
+  expect(acts[1]).toMatchObject({ status: "active" });
+  expect(acts[2]).toMatchObject({ job: { type: "tracker.move", payload: { to: "ai working" }, maxAttempts: 3 } });
+  expect(acts[3]).toMatchObject({ job: { type: "worktree", workId: "w", dedupeKey: "worktree:w:r1" } });
+  // Only from pending.
+  expect(rules(event("work.go_requested", { workId: "w" }), snap({ work: work({ status: "active" }) }))).toEqual([]);
+});
+
+test("each finished step queues the next, and testing leaves the work waiting for delivery", () => {
+  const w = work({});
+  const next = (type: string) => rules(event("run.succeeded", { jobId: "j" }), snap({ job: job({ type, workId: "w" }), work: w }));
+  expect(next("worktree").map((a) => (a.kind === "enqueue" ? a.job.type : a.kind))).toEqual(["jobState", "planning"]);
+  expect(next("planning").map((a) => (a.kind === "enqueue" ? a.job.type : a.kind))).toEqual(["jobState", "stage", "development"]);
+  expect(next("development").find((a) => a.kind === "enqueue")).toMatchObject({ job: { type: "testing", maxAttempts: 2 } });
+  expect(next("testing").at(-1)).toMatchObject({ kind: "workStatus", status: "waiting" });
+  // Moving the cards leads nowhere by itself.
+  expect(next("tracker.move").map((a) => a.kind)).toEqual(["jobState"]);
+  // A cancelled work goes no further.
+  expect(rules(event("run.succeeded", { jobId: "j" }), snap({ job: job({ type: "planning", workId: "w" }), work: work({ status: "cancelled" }) })).map((a) => a.kind)).toEqual(["jobState"]);
+});
+
+test("a stage's start marks it running", () => {
+  expect(rules(event("run.started", { jobId: "j" }), snap({ job: job({ type: "development", workId: "w" }), work: work() }))).toEqual([
+    { kind: "stage", workId: "w", name: "development", state: "running" },
+  ]);
+  expect(rules(event("run.started", { jobId: "j" }), snap({ job: job({ type: "worktree", workId: "w" }) }))).toEqual([]);
+});
+
+test("a stage out of attempts fails, and the work waits with the reason", () => {
+  const acts = rules(
+    event("run.failed", { jobId: "j", payload: { error: "The test command failed (exit 1):\nboom" } }),
+    snap({ job: job({ type: "testing", workId: "w", attempts: 2, maxAttempts: 2 }), work: work() }),
+  );
+  expect(acts.map((a) => a.kind)).toEqual(["jobState", "stage", "workStatus"]);
+  expect(acts[2]).toMatchObject({ status: "waiting", reason: "Testing failed: The test command failed (exit 1):" });
+});
+
+test("retry resumes a waiting work; cancel stops it, and a cancelled work isn't retried", () => {
+  const failed = job({ state: "failed", type: "testing", workId: "w" });
+  const retry = rules(event("job.retry_requested", { jobId: "j" }), snap({ job: failed, work: work({ status: "waiting" }) }));
+  expect(retry.map((a) => a.kind)).toEqual(["jobState", "workStatus"]);
+  expect(retry[1]).toMatchObject({ status: "active" });
+  expect(rules(event("job.retry_requested", { jobId: "j" }), snap({ job: failed, work: work({ status: "cancelled" }) }))).toEqual([]);
+  expect(rules(event("work.cancel_requested", { workId: "w" }), snap({ work: work() })).map((a) => a.kind)).toEqual(["cancelWork", "workStatus"]);
+  expect(rules(event("work.cancel_requested", { workId: "w" }), snap({ work: work({ status: "delivered" }) }))).toEqual([]);
 });

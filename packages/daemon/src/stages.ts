@@ -1,0 +1,330 @@
+// The jobs a work runs after "go" (plan "AI runs → Stages"): moving its cards, its worktree, then Planning,
+// Development and Testing in tmux. Claude writes its notes outside the repo (--add-dir); the daemon commits the code
+// itself, undoing any commit Claude made, never committing the files copied in, and runs the test command as the gate.
+import { type AgentSpec, sessionName } from "@factory/agent";
+import type { ClickUp } from "@factory/clickup";
+import type { Job, Run, Settings, Work } from "@factory/core";
+import type { Db } from "@factory/db";
+import {
+  addWorktree,
+  baseBranch,
+  baseRef,
+  changedSince,
+  commitAll,
+  diffStat,
+  git,
+  headSha,
+  hookEnv,
+  shell,
+  undoCommitsSince,
+  WorktreeError,
+  worktreesDir,
+} from "@factory/git";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { cardMarkdown, wrapCard } from "./card-text.ts";
+import type { JobHandler, Verdict } from "./runner.ts";
+
+const PROMPTS = resolve(import.meta.dir, "../prompts");
+const TOOLS_READ = "Read,Glob,Grep,Write";
+const TOOLS_EDIT = "Read,Edit,Write,Glob,Grep,Bash";
+const FILES = { planning: "plan.md", development: "dev-summary.md", testing: "test-report.md" } as const;
+const LOG_KEEP = 200;
+
+type Ctx = { db: Db; clickup: () => Promise<ClickUp>; worksDir: string };
+
+const slug = (s: string) =>
+  s
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")
+    .slice(0, 40)
+    .replace(/-$/, "") || "work";
+
+function load(ctx: Ctx, job: Job) {
+  const work = job.workId ? ctx.db.works.get(job.workId) : null;
+  if (!work) throw new Error("The work is gone");
+  const project = ctx.db.projects.get(work.projectId);
+  if (!project) throw new Error("The project is gone");
+  return { work, project, settings: ctx.db.settings.get(project.id) };
+}
+
+// The folder where this work's stages write their notes.
+const notesDir = (ctx: Ctx, w: Work) => join(ctx.worksDir, w.id, "rev-1");
+
+const latest = (ctx: Ctx, w: Work, kind: Parameters<Db["works"]["artifacts"]>[1]) => ctx.db.works.artifacts(w.id, kind)[0] ?? null;
+
+function cardsText(ctx: Ctx, w: Work): string {
+  return w.cards
+    .map((wc) => {
+      const card = ctx.db.cards.get(w.projectId, wc.cardId);
+      const text = cardMarkdown(ctx.db.cards.raw(w.projectId, wc.cardId) ?? { name: card?.name ?? wc.cardId });
+      return wrapCard(wc.cardId, card?.customId ?? null, wc.part ? `${text}\n\n**This work does only this part of the card:** ${wc.part}` : text);
+    })
+    .join("\n\n");
+}
+
+// The card code for commits: the first card's custom id, else its id.
+const cardKey = (ctx: Ctx, w: Work) => {
+  const id = w.cards[0]?.cardId ?? "";
+  return ctx.db.cards.get(w.projectId, id)?.customId ?? id;
+};
+
+const commitMessage = (template: string, key: string, subject: string) => template.replaceAll("{key}", key).replaceAll("{subject}", subject);
+
+// The first line of a note, as a commit subject.
+const subjectOf = (text: string, fallback: string) => {
+  const line = text.split("\n").find((l) => l.trim())?.replace(/^#+\s*/, "").trim() ?? "";
+  return (line || fallback).slice(0, 72);
+};
+
+const tail = (text: string, n: number) => text.trimEnd().split("\n").slice(-n).join("\n");
+
+// The checkout a stage runs in, and the base it compares with.
+function checkout(ctx: Ctx, w: Work) {
+  if (!w.worktreePath || !existsSync(w.worktreePath)) throw new Error("The work has no worktree yet");
+  const base = latest(ctx, w, "base_sha")?.ref;
+  if (!base) throw new Error("The work's base commit is unknown");
+  const copied = JSON.parse(latest(ctx, w, "worktree")?.content ?? "[]") as string[];
+  return { cwd: w.worktreePath, base, copied };
+}
+
+// Permission rules for edit stages. docs/BASIC.md: under the forced sandbox they aren't enforced, so the daemon
+// checks results itself; they still say what's meant.
+const agentSettings = (s: Settings) => {
+  const test = s.agent.testCommand.trim();
+  return {
+    permissions: {
+      allow: [
+        ...(test ? [`Bash(${test})`, `Bash(${test} *)`] : []),
+        "Bash(git status *)",
+        "Bash(git diff *)",
+        "Bash(git log *)",
+        "Bash(git show *)",
+        ...s.agent.allowBash,
+      ],
+      deny: ["Bash(git push *)", "Bash(git commit *)", "Bash(gh *)", "Read(./.env*)", "Read(./**/.env*)", "WebFetch"],
+    },
+    attribution: { commit: "", pr: "" },
+  };
+}
+
+function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prompt: string, cwd: string, settings: Settings, w: Work, projectName: string): AgentSpec {
+  const notes = notesDir(ctx, w);
+  const model = settings.models[stage];
+  return {
+    dir: run.dir,
+    cwd,
+    title: `WO-${w.number} ${stage} (attempt ${run.attempt})`,
+    session: sessionName(`fc-${projectName}-wo-${w.number}-${stage}-${run.attempt}`),
+    prompt,
+    systemPrompt: readFileSync(join(PROMPTS, `${stage}.md`), "utf8"),
+    claude: {
+      sessionId: crypto.randomUUID(),
+      model: model.model,
+      effort: model.effort,
+      tools: stage === "planning" ? TOOLS_READ : TOOLS_EDIT,
+      permissionMode: "acceptEdits",
+      addDirs: [notes],
+      settings: stage === "planning" ? undefined : agentSettings(settings),
+    },
+  };
+}
+
+const retryNote = (job: Job, run: Run) =>
+  run.attempt > 1 && job.lastError ? ["", "## The last attempt failed", "", "```", tail(job.lastError, 60), "```", "", "Fix that this time."] : [];
+
+const agentFailed = (r: { exitCode: number; result: { isError: boolean; text: string } | null; stderr: string }): Verdict | null => {
+  if (r.exitCode !== 0) return { ok: false, error: `claude exited with ${r.exitCode}${r.stderr ? `: ${r.stderr}` : ""}` };
+  if (r.result?.isError) return { ok: false, error: r.result.text || "Claude reported an error" };
+  return null;
+};
+
+const readNote = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim() : "");
+
+export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
+  return {
+    // Moves the work's cards to a step's status ("ai working" after go).
+    "tracker.move": {
+      kind: "shell",
+      async run(job) {
+        const { work, settings } = load(ctx, job);
+        const step = String(job.payload.to ?? "ai working") as keyof Settings["statuses"];
+        const status = settings.statuses[step];
+        if (!status) return { ok: false, error: `No status is set for “${step}” (settings)` };
+        const api = (await ctx.clickup()).api;
+        for (const wc of work.cards) await api.setStatus(wc.cardId, status);
+        return { ok: true, summary: { cards: work.cards.length, status } };
+      },
+    },
+
+    // The work's own checkout: branch factory/wo-<n>-<slug> from origin/<base>, the copy files, the setup command.
+    worktree: {
+      kind: "shell",
+      async run(job, run) {
+        const { work, project, settings } = load(ctx, job);
+        if (!settings.worktree.enabled) return { ok: false, error: "Worktrees are off in settings; running in the main checkout isn't supported yet" };
+        const root = project.repoPath;
+        const base = settings.git.baseBranch || (await baseBranch(root));
+        if (!base) return { ok: false, error: "The base branch is unknown: set it in settings" };
+        await git(root, "fetch", "origin", base);
+        const ref = await baseRef(root, base);
+        const name = `factory-wo-${work.number}-${slug(work.title)}`;
+        const branch = `factory/wo-${work.number}-${slug(work.title)}`;
+        const path = join(worktreesDir(root, settings.worktree.dir), name);
+        const began = performance.now();
+        let copied: string[] = [];
+        if (existsSync(path) && (await git(path, "rev-parse", "--abbrev-ref", "HEAD")).out === branch) {
+          // A retry: the worktree is there already; run the setup again.
+          if (settings.worktree.setup.trim()) {
+            const s = await shell(settings.worktree.setup, path, hookEnv(root, path, branch));
+            if (!s.ok) return { ok: false, error: `The setup command failed (exit ${s.code}):\n${tail(s.out, 20)}` };
+          }
+          copied = JSON.parse(latest(ctx, work, "worktree")?.content ?? "[]");
+        } else {
+          try {
+            const r = await addWorktree(root, { ...settings.worktree, branch, base: ref, name });
+            copied = r.copied;
+          } catch (err) {
+            const steps = err instanceof WorktreeError ? err.steps : [];
+            const out = steps.find((s) => !s.ok)?.output ?? "";
+            return { ok: false, error: `${err instanceof Error ? err.message : String(err)}${out ? `\n${tail(out, 20)}` : ""}` };
+          }
+        }
+        const ms = Math.round(performance.now() - began);
+        ctx.db.tx(() => {
+          ctx.db.works.setCheckout(work.id, branch, path);
+          ctx.db.works.addArtifact({ workId: work.id, kind: "branch", ref: branch, runId: run.id });
+          ctx.db.works.addArtifact({ workId: work.id, kind: "worktree", ref: path, content: JSON.stringify(copied), runId: run.id });
+        });
+        const sha = await git(path, "rev-parse", "HEAD");
+        if (!latest(ctx, work, "base_sha")) ctx.db.works.addArtifact({ workId: work.id, kind: "base_sha", ref: sha.out, runId: run.id });
+        mkdirSync(notesDir(ctx, work), { recursive: true, mode: 0o700 });
+        return { ok: true, summary: { branch, ms } };
+      },
+    },
+
+    planning: {
+      async prepare(job, run) {
+        const { work, project, settings } = load(ctx, job);
+        const { cwd } = checkout(ctx, work);
+        const planFile = join(notesDir(ctx, work), FILES.planning);
+        const prompt = [
+          `# Plan WO-${work.number}: ${work.title}`,
+          "",
+          work.summary,
+          "",
+          `Repo: ${project.repoPath} (you are in its worktree for this work). Test command: ${settings.agent.testCommand || "(none set)"}.`,
+          `Write the plan to: ${planFile}`,
+          "",
+          "## Cards",
+          "",
+          cardsText(ctx, work),
+          ...retryNote(job, run),
+          "",
+        ].join("\n");
+        return agentSpec(ctx, job, run, "planning", prompt, cwd, settings, work, project.name);
+      },
+      async finish(job, run, r) {
+        const failed = agentFailed(r);
+        if (failed) return failed;
+        const { work } = load(ctx, job);
+        const plan = readNote(join(notesDir(ctx, work), FILES.planning));
+        if (!plan) return { ok: false, error: `Planning didn't write ${FILES.planning}` };
+        ctx.db.works.addArtifact({ workId: work.id, kind: "plan", content: plan, runId: run.id });
+        return { ok: true };
+      },
+    },
+
+    development: {
+      async prepare(job, run) {
+        const { work, project, settings } = load(ctx, job);
+        const { cwd } = checkout(ctx, work);
+        mkdirSync(run.dir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(run.dir, "head.txt"), await headSha(cwd));
+        const summaryFile = join(notesDir(ctx, work), FILES.development);
+        const prompt = [
+          `# Implement WO-${work.number}: ${work.title}`,
+          "",
+          `Write the summary to: ${summaryFile}`,
+          "",
+          "## Plan",
+          "",
+          latest(ctx, work, "plan")?.content ?? "(no plan)",
+          "",
+          "## Cards",
+          "",
+          cardsText(ctx, work),
+          ...retryNote(job, run),
+          "",
+        ].join("\n");
+        return agentSpec(ctx, job, run, "development", prompt, cwd, settings, work, project.name);
+      },
+      async finish(job, run, r) {
+        const failed = agentFailed(r);
+        if (failed) return failed;
+        const { work, settings } = load(ctx, job);
+        const { cwd, base, copied } = checkout(ctx, work);
+        const undone = await undoCommitsSince(cwd, readFileSync(join(run.dir, "head.txt"), "utf8").trim());
+        const summary = readNote(join(notesDir(ctx, work), FILES.development));
+        const sha = await commitAll(cwd, commitMessage(settings.agent.commitTemplate, cardKey(ctx, work), subjectOf(summary, work.title)), copied);
+        if (!(await changedSince(cwd, base))) return { ok: false, error: "Development changed nothing" };
+        ctx.db.tx(() => {
+          if (summary) ctx.db.works.addArtifact({ workId: work.id, kind: "dev_summary", content: summary, runId: run.id });
+          if (sha) ctx.db.works.addArtifact({ workId: work.id, kind: "commit", ref: sha, content: "development", runId: run.id });
+        });
+        return { ok: true, summary: { commit: sha, undoneClaudeCommits: undone } };
+      },
+    },
+
+    testing: {
+      async prepare(job, run) {
+        const { work, project, settings } = load(ctx, job);
+        const { cwd, base } = checkout(ctx, work);
+        if (!settings.agent.testCommand.trim()) throw new Error("No test command is set (settings → Commands)");
+        mkdirSync(run.dir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(run.dir, "head.txt"), await headSha(cwd));
+        const reportFile = join(notesDir(ctx, work), FILES.testing);
+        const prompt = [
+          `# Test WO-${work.number}: ${work.title}`,
+          "",
+          `Test command: ${settings.agent.testCommand}`,
+          `Write the report to: ${reportFile}`,
+          "",
+          "## Plan",
+          "",
+          latest(ctx, work, "plan")?.content ?? "(no plan)",
+          "",
+          "## The change so far (git diff --stat against the base)",
+          "",
+          "```",
+          (await diffStat(cwd, base)) || "(none)",
+          "```",
+          ...retryNote(job, run),
+          "",
+        ].join("\n");
+        return agentSpec(ctx, job, run, "testing", prompt, cwd, settings, work, project.name);
+      },
+      async finish(job, run, r) {
+        const failed = agentFailed(r);
+        if (failed) return failed;
+        const { work, project, settings } = load(ctx, job);
+        const { cwd, copied } = checkout(ctx, work);
+        await undoCommitsSince(cwd, readFileSync(join(run.dir, "head.txt"), "utf8").trim());
+        // The gate: the project's test command, run by the daemon.
+        const gate = await shell(settings.agent.testCommand, cwd, hookEnv(project.repoPath, cwd, work.branch ?? ""));
+        const log = tail(gate.out, LOG_KEEP);
+        const report = readNote(join(notesDir(ctx, work), FILES.testing));
+        const template = settings.agent.commitTemplate.replace(":sparkles:", ":white_check_mark:");
+        const sha = await commitAll(cwd, commitMessage(template, cardKey(ctx, work), subjectOf(report, `Add tests for ${work.title}`)), copied);
+        ctx.db.tx(() => {
+          ctx.db.works.addArtifact({ workId: work.id, kind: "test_log", ref: String(gate.code), content: log, runId: run.id });
+          if (report) ctx.db.works.addArtifact({ workId: work.id, kind: "test_report", content: report, runId: run.id });
+          if (sha) ctx.db.works.addArtifact({ workId: work.id, kind: "commit", ref: sha, content: "testing", runId: run.id });
+        });
+        if (!gate.ok) return { ok: false, error: `The test command failed (exit ${gate.code}):\n${tail(log, 40)}` };
+        return { ok: true, summary: { commit: sha, testMs: gate.ms } };
+      },
+    },
+  };
+}

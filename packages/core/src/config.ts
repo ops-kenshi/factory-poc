@@ -51,6 +51,8 @@ export const statePaths = (home: string) => ({
   machineId: join(home, "machine-id"),
   // One folder per agent run (prompt, run script, events, exit code).
   runs: join(home, "runs"),
+  // Per work and revision, what its stages write (plan, summaries); outside the repo so it's never committed.
+  works: join(home, "works"),
 });
 
 export function readConfigFile(env: Env = process.env): ConfigFile {

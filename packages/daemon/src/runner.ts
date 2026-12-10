@@ -15,11 +15,15 @@ const HEARTBEAT_MS = 15_000;
 
 export type Verdict = { ok: true; events?: NewEvent[]; summary?: Record<string, unknown> } | { ok: false; error: string };
 
-export interface JobHandler {
-  // What to run, or null when there's nothing left to do (the run succeeds at once).
-  prepare(job: Job, run: Run): Promise<AgentSpec | null>;
-  finish(job: Job, run: Run, r: { exitCode: number; result: RunResult | null; stderr: string }): Verdict;
-}
+// Agent jobs run `claude -p` in tmux and are finished from what the run left; shell jobs run in the daemon.
+export type JobHandler =
+  | {
+      kind?: "agent";
+      // What to run, or null when there's nothing left to do (the run succeeds at once).
+      prepare(job: Job, run: Run): Promise<AgentSpec | null>;
+      finish(job: Job, run: Run, r: { exitCode: number; result: RunResult | null; stderr: string }): Verdict | Promise<Verdict>;
+    }
+  | { kind: "shell"; run(job: Job, run: Run): Promise<Verdict> };
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -41,6 +45,8 @@ export function createRunner(o: {
   const slots = o.slots ?? { agent: 1, shell: 2 };
   // Runs this daemon is watching.
   const active = new Map<string, { job: Job; run: Run; beatAt: number }>();
+  // Runs being finished, or shell jobs running in this process.
+  const busy = new Set<string>();
 
   const emitRun = (job: Job, run: Run, kind: "run.started" | "run.succeeded" | "run.failed", payload: Record<string, unknown> = {}) =>
     log.append({ kind, source: "runner", projectId: job.projectId, workId: job.workId, jobId: job.id, runId: run.id, payload: { type: job.type, attempt: run.attempt, ...payload } });
@@ -67,6 +73,18 @@ export function createRunner(o: {
   const start = async (job: Job, run: Run) => {
     const handler = o.handlers[job.type];
     if (!handler) return end(job, run, { ok: false, error: `No handler for job type ${job.type}` });
+    if (handler.kind === "shell") {
+      busy.add(run.id);
+      emitRun(job, run, "run.started");
+      let verdict: Verdict;
+      try {
+        verdict = await handler.run(job, run);
+      } catch (err) {
+        verdict = { ok: false, error: errText(err) };
+      }
+      busy.delete(run.id);
+      return end(job, run, verdict, { exitCode: verdict.ok ? 0 : 1 });
+    }
     try {
       const spec = await handler.prepare(job, run);
       if (!spec) return end(job, run, { ok: true, summary: { skipped: true } });
@@ -80,15 +98,22 @@ export function createRunner(o: {
     }
   };
 
-  const finishExited = (job: Job, run: Run, exitCode: number) => {
+  const finishExited = async (job: Job, run: Run, exitCode: number) => {
+    if (busy.has(run.id)) return;
+    busy.add(run.id);
+    active.delete(run.id);
     const handler = o.handlers[job.type];
     const result = readResult(run.dir);
     let verdict: Verdict;
     try {
-      verdict = handler ? handler.finish(job, run, { exitCode, result, stderr: stderrTail(run.dir) }) : { ok: false, error: "no handler" };
+      verdict =
+        handler && handler.kind !== "shell"
+          ? await handler.finish(job, run, { exitCode, result, stderr: stderrTail(run.dir) })
+          : { ok: false, error: "no handler" };
     } catch (err) {
       verdict = { ok: false, error: errText(err) };
     }
+    busy.delete(run.id);
     end(job, run, verdict, { exitCode, result });
   };
 
@@ -97,7 +122,7 @@ export function createRunner(o: {
     const now = Date.now();
     for (const a of [...active.values()]) {
       const s = launcher.state(a.run.dir, a.run.tmuxSession);
-      if (s.state === "exited") finishExited(a.job, a.run, s.exitCode);
+      if (s.state === "exited") void finishExited(a.job, a.run, s.exitCode);
       else if (s.state === "lost") end(a.job, a.run, { ok: false, error: "The run's tmux session ended without an exit code (lost)" }, { lost: true, exitCode: 137 });
       else if (now - a.beatAt >= HEARTBEAT_MS) {
         db.jobs.heartbeat(a.run.id, LEASE_MS, now);
@@ -125,7 +150,7 @@ export function createRunner(o: {
       if (s.state === "running") {
         db.jobs.heartbeat(run.id, LEASE_MS);
         active.set(run.id, { job, run, beatAt: Date.now() });
-      } else if (s.state === "exited") finishExited(job, run, s.exitCode);
+      } else if (s.state === "exited") void finishExited(job, run, s.exitCode);
       else end(job, run, { ok: false, error: "The daemon restarted and the run was gone (lost)" }, { lost: true, exitCode: 137 });
     }
   };
@@ -133,7 +158,7 @@ export function createRunner(o: {
   // Leases that ran out: the run is lost unless this daemon still watches it (then it's renewed).
   const reap = () => {
     for (const lease of db.jobs.expiredLeases()) {
-      if (active.has(lease.runId)) {
+      if (active.has(lease.runId) || busy.has(lease.runId)) {
         db.jobs.heartbeat(lease.runId, LEASE_MS);
         continue;
       }
@@ -154,9 +179,9 @@ export function createRunner(o: {
     recover,
     reap,
     active: () => [...active.values()].map((a) => a.run),
-    kill: (runId: string) => {
-      const a = active.get(runId);
-      if (a?.run.tmuxSession) launcher.kill(a.run.tmuxSession);
+    // Stops a work's agent runs: their tmux sessions end, so the next poll finds them lost.
+    killWork: (workId: string) => {
+      for (const a of active.values()) if (a.job.workId === workId && a.run.tmuxSession) launcher.kill(a.run.tmuxSession);
     },
   };
 }

@@ -12,6 +12,7 @@ import { createRunner } from "./runner.ts";
 import { fireTimers } from "./scheduler.ts";
 import { createApi, listen } from "./server.ts";
 import { setupRoutes } from "./setup.ts";
+import { stageHandlers } from "./stages.ts";
 import { workCreationHandler } from "./work-creation.ts";
 import { workRoutes } from "./work-routes.ts";
 
@@ -83,11 +84,12 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     launcher: deps.launcher ?? defaultLauncher(),
     holder: machineId(p.machineId),
     runsDir: p.runs,
-    handlers: { "work-creation": workCreationHandler(db) },
+    handlers: { "work-creation": workCreationHandler(db), ...stageHandlers({ db, clickup, worksDir: p.works }) },
   });
   // New jobs start without waiting for the next tick.
   const dispatcher = createDispatcher(db, log, {
     onApplied: (_e, actions) => {
+      for (const a of actions) if (a.kind === "cancelWork") runner.killWork(a.workId);
       if (actions.some((a) => a.kind === "enqueue" || (a.kind === "jobState" && a.state === "queued"))) queueMicrotask(() => runner.tick());
     },
   });

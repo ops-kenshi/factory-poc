@@ -2,12 +2,35 @@
 // `rules` is pure (it asks a Snapshot, never the db), so it can be tested; `createDispatcher` applies the actions and
 // moves the cursor in one transaction per event, so each event is handled once. It is the only code that creates jobs,
 // and each action it takes is itself an event.
-import { type Card, type FactoryEvent, type Job, type NewEvent, type Settings, validateWorkCreation, type WorkCreation } from "@factory/core";
+import {
+  type Card,
+  type FactoryEvent,
+  type Job,
+  type NewEvent,
+  type Settings,
+  type StageName,
+  type StageState,
+  validateWorkCreation,
+  type Work,
+  type WorkCreation,
+  type WorkStatus,
+} from "@factory/core";
 import type { Db, NewJob } from "@factory/db";
 import type { EventLog } from "./event-log.ts";
 
 export const CURSOR = "dispatcher";
 export const AGENT_MAX_ATTEMPTS = 2;
+export const SHELL_MAX_ATTEMPTS = 3;
+// After the worktree is ready, each agent stage queues the next.
+const NEXT: Record<string, StageName | "done"> = { worktree: "planning", planning: "development", development: "testing", testing: "done" };
+const STAGE_JOBS = new Set<string>(["planning", "development", "testing"]);
+const LABEL: Record<string, string> = {
+  "tracker.move": "Moving the cards",
+  worktree: "The worktree",
+  planning: "Planning",
+  development: "Development",
+  testing: "Testing",
+};
 // Waits before retry n (1-based).
 export const RETRY_DELAYS_MS = [30_000, 120_000, 600_000];
 
@@ -17,6 +40,7 @@ export interface Snapshot {
   openJobs(projectId: string, type: string): Job[];
   job(id: string): Job | null;
   inLiveWork(projectId: string, cardId: string): boolean;
+  work(id: string): Work | null;
 }
 
 export type Action =
@@ -24,7 +48,41 @@ export type Action =
   | { kind: "createWorks"; projectId: string; runId: string | null; output: WorkCreation; cards: { id: string; dateUpdated: number }[] }
   | { kind: "jobState"; jobId: string; state: Job["state"]; notBefore?: number; lastError?: string | null; resetAttempts?: boolean; event?: NewEvent }
   | { kind: "timer"; key: string; fireAt: number; payload: Record<string, unknown> }
-  | { kind: "markCardChanged"; projectId: string; cardId: string };
+  | { kind: "markCardChanged"; projectId: string; cardId: string }
+  | { kind: "createStages"; workId: string }
+  | { kind: "workStatus"; workId: string; status: WorkStatus; reason?: string | null; event?: NewEvent }
+  | { kind: "stage"; workId: string; name: StageName; state: StageState }
+  | { kind: "cancelWork"; workId: string };
+
+const stageJob = (w: Work, type: string, seq: number): Action => ({
+  kind: "enqueue",
+  job: {
+    projectId: w.projectId,
+    type,
+    workId: w.id,
+    maxAttempts: STAGE_JOBS.has(type) ? AGENT_MAX_ATTEMPTS : SHELL_MAX_ATTEMPTS,
+    dedupeKey: `${type}:${w.id}:r1`,
+    payload: {},
+    createdByEvent: seq,
+  },
+});
+
+// What a finished job of a work leads to.
+function afterSuccess(job: Job, w: Work, seq: number): Action[] {
+  const out: Action[] = [];
+  if (STAGE_JOBS.has(job.type)) out.push({ kind: "stage", workId: w.id, name: job.type as StageName, state: "passed" });
+  const next = NEXT[job.type];
+  if (next === "done") {
+    out.push({
+      kind: "workStatus",
+      workId: w.id,
+      status: "waiting",
+      reason: "Tested. Delivery (push, PR, card update) comes with M6.",
+      event: { kind: "work.tested", source: "dispatcher" },
+    });
+  } else if (next) out.push(stageJob(w, next, seq));
+  return out;
+}
 
 // The key that keeps work creation from running twice on the same cards as they are.
 export const cardSetKey = (cards: { id: string; dateUpdated: number }[]) =>
@@ -79,10 +137,39 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       return [{ kind: "createWorks", projectId: e.projectId, runId: e.runId, output: v.value, cards: p.cards }];
     }
 
+    case "work.go_requested": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      if (!w || w.status !== "pending") return [];
+      return [
+        { kind: "createStages", workId: w.id },
+        { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.started", source: "dispatcher" } },
+        {
+          kind: "enqueue",
+          job: { projectId: w.projectId, type: "tracker.move", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.move:${w.id}:ai working`, payload: { to: "ai working" }, createdByEvent: e.seq },
+        },
+        stageJob(w, "worktree", e.seq),
+      ];
+    }
+
+    case "work.cancel_requested": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      if (!w || w.status === "delivered" || w.status === "cancelled") return [];
+      return [{ kind: "cancelWork", workId: w.id }, { kind: "workStatus", workId: w.id, status: "cancelled", event: { kind: "work.cancelled", source: "dispatcher" } }];
+    }
+
+    case "run.started": {
+      const job = e.jobId ? snap.job(e.jobId) : null;
+      if (!job?.workId || !STAGE_JOBS.has(job.type)) return [];
+      return [{ kind: "stage", workId: job.workId, name: job.type as StageName, state: "running" }];
+    }
+
     case "run.succeeded": {
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "leased") return [];
-      return [{ kind: "jobState", jobId: job.id, state: "succeeded", event: { kind: "job.succeeded", source: "dispatcher" } }];
+      const done: Action = { kind: "jobState", jobId: job.id, state: "succeeded", event: { kind: "job.succeeded", source: "dispatcher" } };
+      const w = job.workId ? snap.work(job.workId) : null;
+      if (!w || w.status !== "active") return [done];
+      return [done, ...afterSuccess(job, w, e.seq)];
     }
 
     case "run.failed": {
@@ -102,7 +189,21 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
           { kind: "timer", key: `retry:${job.id}`, fireAt: now + delay, payload: { kind: "retry", jobId: job.id } },
         ];
       }
-      return [{ kind: "jobState", jobId: job.id, state: "failed", lastError: error, event: { kind: "job.failed", source: "dispatcher", payload: { error } } }];
+      const failed: Action[] = [
+        { kind: "jobState", jobId: job.id, state: "failed", lastError: error, event: { kind: "job.failed", source: "dispatcher", payload: { error } } },
+      ];
+      const w = job.workId ? snap.work(job.workId) : null;
+      if (w && w.status === "active") {
+        if (STAGE_JOBS.has(job.type)) failed.push({ kind: "stage", workId: w.id, name: job.type as StageName, state: "failed" });
+        failed.push({
+          kind: "workStatus",
+          workId: w.id,
+          status: "waiting",
+          reason: `${LABEL[job.type] ?? job.type} failed: ${error.split("\n")[0]}`,
+          event: { kind: "work.waiting", source: "dispatcher", payload: { error } },
+        });
+      }
+      return failed;
     }
 
     case "timer.fired": {
@@ -115,7 +216,12 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
     case "job.retry_requested": {
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "failed") return [];
-      return [{ kind: "jobState", jobId: job.id, state: "queued", notBefore: now, resetAttempts: true }];
+      const w = job.workId ? snap.work(job.workId) : null;
+      if (w && w.status === "cancelled") return [];
+      return [
+        { kind: "jobState", jobId: job.id, state: "queued", notBefore: now, resetAttempts: true },
+        ...(w?.status === "waiting" ? [{ kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.resumed", source: "dispatcher" } } as Action] : []),
+      ];
     }
 
     default:
@@ -133,6 +239,7 @@ export function dbSnapshot(db: Db): Snapshot {
     openJobs: (id, type) => db.jobs.open(id, type),
     job: (id) => db.jobs.get(id),
     inLiveWork: (projectId, cardId) => db.cards.get(projectId, cardId)?.workNumber != null,
+    work: (id) => db.works.get(id),
   };
 }
 
@@ -181,6 +288,21 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
         break;
       case "markCardChanged":
         db.works.markCardChanged(a.projectId, a.cardId);
+        break;
+      case "createStages":
+        db.works.createStages(a.workId);
+        break;
+      case "workStatus":
+        db.works.setStatus(a.workId, a.status, a.reason ?? null);
+        if (a.event) emit({ ...a.event, workId: a.workId });
+        break;
+      case "stage":
+        db.works.setStage(a.workId, a.name, a.state);
+        break;
+      case "cancelWork":
+        for (const j of db.jobs.ofWork(a.workId)) {
+          if (j.state === "queued" || j.state === "leased" || j.state === "waiting") db.jobs.setState(j.id, "cancelled");
+        }
         break;
     }
   }

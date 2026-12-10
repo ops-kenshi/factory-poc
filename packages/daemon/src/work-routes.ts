@@ -4,7 +4,17 @@
 //   POST  /projects/:id/regroup     work creation again, including cards already ignored or waiting on a human
 //   GET   /projects/:id/jobs        recent jobs, each with its runs
 //   POST  /jobs/:id/retry           a failed job, with a fresh budget
+//   GET   /works/:id                the work, its jobs with their runs, and its artifacts (without content)
+//   POST  /works/:id/go             start a pending work: cards to "ai working", worktree, Planning → Testing
+//   POST  /works/:id/cancel         stop its runs; the cards stay as they are
+//   POST  /works/:id/retry          retry its failed job
+//   GET   /works/:id/artifacts/:kind  the newest artifact of a kind, with its content
+//   GET   /runs/:id/log?lines=n     a run's output as the pane shows it
+import { formatLine } from "@factory/agent";
+import type { ArtifactKind } from "@factory/core";
 import type { Db } from "@factory/db";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import type { EventLog } from "./event-log.ts";
 import { HttpError, json, type RouteFn } from "./server.ts";
 
@@ -15,6 +25,67 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
     if (!p) throw new HttpError(404, "No such project");
     return p;
   };
+
+  const work = (id: string) => {
+    const w = db.works.get(id);
+    if (!w) throw new HttpError(404, "No such work");
+    return w;
+  };
+
+  route("GET", "/works/:id", ({ params }) => {
+    const w = work(params.id!);
+    return json({
+      work: w,
+      jobs: db.jobs.ofWork(w.id).map((j) => ({ ...j, runs: db.jobs.runs(j.id) })),
+      artifacts: db.works.artifacts(w.id).map(({ content, ...a }) => ({ ...a, size: content?.length ?? 0 })),
+    });
+  });
+
+  route("POST", "/works/:id/go", ({ params }) => {
+    const w = work(params.id!);
+    if (w.status !== "pending") throw new HttpError(409, `WO-${w.number} is ${w.status}, not pending`);
+    const s = db.settings.get(w.projectId);
+    if (!s.statuses["ai working"]) throw new HttpError(409, "Set the “ai working” status first (settings)");
+    if (!s.agent.testCommand.trim()) throw new HttpError(409, "Set the test command first (settings → Commands)");
+    log.append({ kind: "work.go_requested", source: "api", projectId: w.projectId, workId: w.id });
+    return json({ ok: true }, 202);
+  });
+
+  route("POST", "/works/:id/cancel", ({ params }) => {
+    const w = work(params.id!);
+    if (w.status === "delivered" || w.status === "cancelled") throw new HttpError(409, `WO-${w.number} is ${w.status}`);
+    log.append({ kind: "work.cancel_requested", source: "api", projectId: w.projectId, workId: w.id });
+    return json({ ok: true }, 202);
+  });
+
+  route("POST", "/works/:id/retry", ({ params }) => {
+    const w = work(params.id!);
+    const failed = db.jobs.ofWork(w.id).filter((j) => j.state === "failed").at(-1);
+    if (!failed) throw new HttpError(409, `WO-${w.number} has no failed job`);
+    log.append({ kind: "job.retry_requested", source: "api", projectId: w.projectId, workId: w.id, jobId: failed.id });
+    return json({ ok: true }, 202);
+  });
+
+  route("GET", "/works/:id/artifacts/:kind", ({ params }) => {
+    const a = db.works.artifacts(work(params.id!).id, params.kind as ArtifactKind)[0];
+    if (!a) throw new HttpError(404, `No ${params.kind} yet`);
+    return json(a);
+  });
+
+  route("GET", "/runs/:id/log", ({ params, url }) => {
+    const run = db.jobs.getRun(params.id!);
+    if (!run) throw new HttpError(404, "No such run");
+    const lines = Math.min(2000, Number(url.searchParams.get("lines") ?? 300) || 300);
+    const file = join(run.dir, "events.jsonl");
+    const out = existsSync(file)
+      ? readFileSync(file, "utf8")
+          .split("\n")
+          .map((l) => formatLine(l))
+          .filter((l): l is string => l !== null)
+      : [];
+    // ANSI styling from the pane formatter is dropped: the TUI styles text itself.
+    return json({ run, lines: out.slice(-lines).map((l) => l.replace(/\x1b\[[0-9;]*m/g, "")) });
+  });
 
   route("GET", "/projects/:id/works", ({ params }) => json(db.works.list(project(params.id!).id)));
 

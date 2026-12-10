@@ -1,0 +1,208 @@
+# TUI theme
+
+How factory's terminal screens should look: the main screen, onboarding, settings and every popup. Copied from portal's `docs/tui-theme.md` (same kit, same stack) and trimmed to what applies here.
+
+The source is cards' theming guide, `~/.local/lib/cards/theming.md`, which is modelled on **lazygit**. Lazygit's look is the target unless a rule here says otherwise. Cards is built on Textual (Python) and factory on OpenTUI, so this doc keeps cards' rules and says how each one maps to OpenTUI. Where cards' guide goes into more detail than this doc, cards' guide wins.
+
+## Principles
+
+- **Panels, not chrome.** Everything lives in bordered panels. A panel's border carries its title, its tabs and its scrollbar, and nothing else takes a row or a column for them.
+- **Colour means state, never decoration.** Green is focus or success, amber is "needs you", red is failure. Everything else is the plain foreground, or dimmed.
+- **Quiet highlights.** A cursor or selection must leave what's under it readable in its own colours. No solid accent blocks.
+- **One palette.** Every colour comes from `theme` in `packages/tui-kit`, never a hex value inline in a screen. OpenTUI has no theme variables like Textual's `$success`, so that module stands in for them. It still has to look right on both a dark and a light terminal background.
+- **Untrusted text is plain text.** Machine output, Claude's text, file paths and titles from a client are never parsed for styling or escape codes.
+
+## Palette
+
+These state colours are taken from cards:
+
+| Name | Use | Colour |
+|---|---|---|
+| focus / success | focused border, success marks | green, `#4ebf71` |
+| needs you | waiting for an approval or an answer | amber, `#ffb000` |
+| failure | errors, failed marks | red, `#e5534b` |
+| blocked | blocked, can't run | dim red, `#9e4a4a` |
+| running | running pill | blue, `#3b82f6` |
+| pending | not run yet | orange, `#ff8c00` |
+| deleted / gone | removed, offline | grey, `#6b6b6b` |
+| border at rest | unfocused panels | the foreground, dimmed |
+| toggle on | badge background | lime, `#a3e635`, bold black text |
+| search match | matched text | bold black on yellow |
+
+The quiet cursor is the foreground at **14%** on a focused list and **6%** on an unfocused one.
+
+**How the shades follow the terminal:**
+- **Text** is drawn in the terminal's own default foreground (`RGBA.defaultForeground()`), so it follows the terminal's theme.
+- **Shades** (dim text, borders at rest, the quiet cursor) are mixed from the terminal's real colours. `initTheme(renderer)` asks the terminal for them once at startup (`renderer.getPalette()`). If the terminal doesn't answer, it falls back to its light/dark mode, then to a dark guess.
+- **Not translucent colours.** These are mixed, not drawn with alpha. Verified with OpenTUI 0.9.15's test renderer: a translucent background is blended against black, not against the terminal's background, so a 14% white always came out as `#242424`, even on a light terminal.
+- *To verify:* whether the Windows console answers the colour query. Without an answer, the client uses the dark guess.
+
+## Layout
+
+- **A screen is a row of panels.** A left column of stacked sections (the server's Machines and Sessions) and a right detail panel (the selected session's output).
+- **The focused section grows.** Stacked sections share the height 1:1. The focused one takes 3, so moving focus flips the ratio (`flexGrow` in OpenTUI).
+- **A bar at the bottom**, one plain row with no background of its own:
+  - **left:** the keys for whatever is focused, dimmed;
+  - **right:** state: each toggle as a badge, then the active filter in brackets (`[ machine-01 ]`).
+- **Toggle badges** have no ON/off word. Off is the plain dimmed name with no background. On is bold black on lime. "Wanted but not in effect yet" is bold black on amber, so it never passes for on.
+- **An error that blocks the screen** goes first in the bar, in bold red (`daemon not connected: …`).
+
+## Borders
+
+- Rounded borders (`borderStyle: "rounded"`). Dim foreground at rest, green while focused (`focusedBorderColor`).
+- **State overrides focus.** An amber heavy border (`borderStyle: "heavy"`) while something waits for an answer, such as a client's approval box.
+- **Widgets inside a bordered panel have no border of their own.** The panel shows focus, not the widget.
+
+### Titles and tabs on the border
+
+```
+╭ [1]─Sessions ──────────────── Running · All ╮
+```
+
+- **Name:** bold, on the left of the top border. When a key jumps to the panel, the name starts with that key, `[1]─Sessions`, with the `─` in the border's colour. The detail panel is `0`, the others count from `1`.
+- **Tabs:** on the right, separated by ` · `. The active tab is bold and the rest dim. `[` / `]` step through the focused panel's tabs.
+- **OpenTUI:** a `BoxRenderable` has one plain-string `title`, so the kit doesn't use it. `Panel` paints the name and the tabs onto the top edge in the box's `renderAfter` hook, with `buffer.drawText`, which takes colours and bold per run. Verified in the test renderer. A space drawn with no background keeps the `─` under it, so the kit draws spaces on the terminal's default background.
+
+### Scrollbars are the right border
+
+```
+│
+▐   ← what's in view
+▐
+│
+```
+
+- **No scrollbar takes a column.** The stretch of the right border beside what's in view is drawn as `▐`.
+- **Thumb colour:** the border's own colour when the panel has focus. When it doesn't, a dim green, so you can see a panel scrolls before you get there.
+- **Only drawn when the content overflows.** Sized and placed in proportion to what's in view, at least one row tall.
+- **Sideways scrolling** gets the same treatment on the bottom border, as heavy `━`.
+- **OpenTUI:** the kit's `OutputLog` hides the ScrollBox's own bars (`verticalScrollbarOptions: { visible: false }`). Its content then takes the full width, and the mouse wheel still scrolls it (verified in the test renderer). `Panel.scrollsWith()` draws the thumb on the border from `scrollTop`, `scrollHeight` and the viewport's height.
+
+### Separators join the border
+
+- **A line across a panel joins the border at both ends**, with `├` / `┤`. For a heavy border that's `┣` / `┫`.
+- **It's drawn in the border's current colour.**
+
+## Lists
+
+- **One row per item:** a fixed-width time column, the title, a dim label when the mark isn't enough, and a one-character mark on the right edge.
+
+  ```
+  59s  machine-01 · fix the build                 /
+  --   machine-02 · list the logs                 •
+  ```
+
+- **Highlighted row:** the quiet cursor (above), in the plain foreground, never bold. The kit's `RowList` paints its rows itself, because OpenTUI's `SelectRenderable` has no columns and draws its own `▶` indicator.
+- **Long titles** are cut with `…`. The highlighted row of the focused list scrolls its title sideways instead: one cell every 0.15 s, pausing 8 steps at each end.
+- **Keep the cursor on its item while the list updates.** Rebuild the list only when its order or membership changes, and restore the highlight by id.
+
+### Time column
+
+| Shows | When | Style |
+|---|---|---|
+| `59s` / `3m` / `2hr` / `1d` | running, as time elapsed | green under 1 min, yellow under 10 min, red after that |
+| same units | finished, as time it took | dim |
+| `--` | not run yet | orange; dim when blocked |
+
+### Marks
+
+| Mark | Meaning | Style |
+|---|---|---|
+| `\|` `/` `-` `\`, turning | running | cyan |
+| `?` | waiting for an answer, such as an approval | bold amber |
+| `✓` | succeeded | bold green |
+| `✗` | failed | bold red |
+| `⊘` | blocked, or denied | dim red |
+| `–` | deleted, gone, expired | dim |
+| `•` / `·` | pending: approved / not yet | cyan / dim |
+
+For works: `pending` is `·` with an orange `--` time cell, `active` is the spinner, `waiting` is `?`, `delivered` is `✓`, `cancelled` is `–`. A failed job is `✗`.
+
+## Detail headers
+
+The top of a detail panel says what's selected, like lazygit's PR header:
+
+```
+ Running  machine-01 · fix the build  started 14:02 · 3 commands
+├────────────────────────────────────────────────────────────────┤
+```
+
+- **The line:** a state pill, then the title in bold, then dim metadata joined by ` · `.
+- **The pill:** the label in bold black on the state's colour, between the Nerd Font half-circles `` and ``, coloured as the fill.
+- **Pill colours:** Pending `#ff8c00`, Running `#3b82f6`, Waiting `#ffb000`, Done `#4ebf71`, Failed `#e5534b`, Blocked `#9e4a4a`, Gone `#6b6b6b`.
+- **Below the line:** the header is at most 8 rows, then a separator joined to the border.
+- *To verify:* that Nerd Font glyphs show on the Windows client's console. Until then the kit leaves them out on Windows (`theme.nerdFont`) and pads the label with a space on each side instead.
+
+## Detail content
+
+- **Agent output:** Claude's text in the plain foreground. Tool calls and action files dim, with their mark. Prompts from the host or from a result in a dim label line.
+- **Command output:** each line's text, with the `HH:MM:SS` time right-aligned and dim. Exit code 0 in bold green, anything else in bold red.
+- **Nothing to show:** a single dim sentence saying why and where to look (`No session yet. /new starts one.`).
+
+## Search
+
+- **`/` filters by title.** The input is a one-row field under the panels, behind a `/`, and it only shows while searching.
+- **Every word must match**, in any order and any case.
+- **Every match is highlighted** in bold black on yellow.
+- **While filtered**, the panel's bottom border says `/term · shown of total`.
+
+## Popups and prompts
+
+Every popup uses the same box: pick lists, questions, the client's approval (commands, and a host-pushed update after them), forms.
+
+- **The box:** a left and a right border only (`▕ … ▏`), green, or amber for a question or confirmation. Its title is its first row, bold. Its keys are a dim, right-aligned last row.
+- **Marks:**
+  - `▶`: the cursor in a menu or pick list. That row is bold in the border's colour with no background, and the other rows are indented the same width so the labels line up.
+  - ` · current`: dim, after what's current where the cursor isn't on it.
+  - `❯`: the default.
+- **Screen keys are off while a popup is up**, apart from quit.
+
+  ```
+  ▕ Listen on which address?          ▏
+  ▕ ▶ 192.168.1.20   en0              ▏
+  ▕   127.0.0.1      this machine only ▏
+  ▕            j/k move · enter pick  ▏
+  ```
+
+**Plain CLI prompts** that run before a TUI starts, such as `just start`'s picker, follow the same marks: `▶` on the cursor row, bold green, the other rows indented, and a dim keys line. They print in the terminal's own colours and leave a one-line summary of the answer behind.
+
+## Keys
+
+Lazygit's, so the look and the hands agree:
+
+| Key | Does |
+|---|---|
+| `0` / `1` / `2` | focus the detail panel / a section, by the `[n]` in its title |
+| `h` / `l` | the left column / the detail panel, stopping at the edges |
+| `tab` | into the detail panel and back |
+| `j` / `k` | move; scroll in a detail panel |
+| `J` / `K` | scroll the detail panel from a list, without leaving the list |
+| `[` / `]` | the focused panel's tabs |
+| `enter` | in a list: open |
+| `/` / `esc` | filter / clear |
+| `q` | quit |
+
+## Where things stand
+
+The kit is `packages/tui-kit`:
+- `theme.ts`: the palette, `initTheme`;
+- `panel.ts`: borders, titles, tabs, thumbs, joined rules and footers;
+- `list.ts`: `RowList`, plus the 150 ms ticker for spinners and scrolling titles;
+- `log.ts`: `OutputLog`;
+- `bar.ts`: the bottom bar;
+- `popup.ts`: the popup box;
+- `text.ts`: pills, marks, the time column and `plain()` for untrusted text.
+
+| Rule | main screen | onboarding | settings |
+|---|---|---|---|
+| Palette module | -- | -- | -- |
+| Titles left, tabs right on the border | -- | -- | -- |
+| Scrollbar in the border | -- | -- | -- |
+| Quiet cursor | -- | -- | -- |
+| Focused section grows | -- | n/a | n/a |
+| Lazygit keys | -- | -- | -- |
+| Bottom bar | -- | -- | -- |
+| List rows (time, mark) | -- | n/a | n/a |
+| Detail header with a pill | -- | n/a | n/a |
+| Popup box, `▶` cursor | -- | -- | -- |
+| Search (`/` filter, highlighted matches) | -- | -- | -- |

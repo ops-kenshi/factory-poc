@@ -3,10 +3,13 @@ import { Database } from "bun:sqlite";
 import { cardsRepo } from "./cards.ts";
 import { cursorsRepo } from "./cursors.ts";
 import { eventsRepo } from "./events.ts";
+import { jobsRepo } from "./jobs.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { projectsRepo } from "./projects.ts";
 import { settingsRepo } from "./settings.ts";
 import { syncRepo } from "./sync.ts";
+import { timersRepo } from "./timers.ts";
+import { worksRepo } from "./works.ts";
 
 // Runs the migrations not yet applied, each in its own transaction.
 export function migrate(sqlite: Database): number {
@@ -41,6 +44,9 @@ export function openDb(path: string) {
     sync: syncRepo(sqlite),
     events: eventsRepo(sqlite),
     cursors: cursorsRepo(sqlite),
+    works: worksRepo(sqlite),
+    jobs: jobsRepo(sqlite),
+    timers: timersRepo(sqlite),
   };
 }
 

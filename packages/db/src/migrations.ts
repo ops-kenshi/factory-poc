@@ -1,5 +1,5 @@
 // Schema changes, in order. PRAGMA user_version holds how many have run; never edit one that has shipped, add a new
-// one. Tables for works, jobs, runs and the rest arrive with the milestones that use them.
+// one. Tables arrive with the milestones that use them.
 export const MIGRATIONS: string[] = [
   // 1: projects, settings, cards, sync state, the event log and its cursors.
   `
@@ -65,5 +65,94 @@ export const MIGRATIONS: string[] = [
     name TEXT PRIMARY KEY,
     seq INTEGER NOT NULL
   );
+  `,
+  // 2: works and their cards, revisions, jobs with their leases and runs, timers; a note for a card's triage.
+  `
+  CREATE TABLE works(
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    rationale TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL,
+    waiting_reason TEXT,
+    branch TEXT,
+    worktree_path TEXT,
+    pr_url TEXT,
+    current_revision INTEGER NOT NULL DEFAULT 1,
+    card_changed INTEGER NOT NULL DEFAULT 0,
+    created_by_run TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE(project_id, number)
+  );
+  CREATE TABLE work_cards(
+    work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    project_id TEXT NOT NULL,
+    card_id TEXT NOT NULL,
+    part TEXT,
+    added_in_revision INTEGER NOT NULL DEFAULT 1,
+    PRIMARY KEY(work_id, card_id)
+  );
+  CREATE INDEX work_cards_card ON work_cards(project_id, card_id);
+  CREATE TABLE revisions(
+    work_id TEXT NOT NULL REFERENCES works(id) ON DELETE CASCADE,
+    number INTEGER NOT NULL,
+    trigger TEXT NOT NULL,
+    context_snapshot TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY(work_id, number)
+  );
+  CREATE TABLE jobs(
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    work_id TEXT,
+    stage_id TEXT,
+    state TEXT NOT NULL,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL,
+    not_before INTEGER NOT NULL DEFAULT 0,
+    dedupe_key TEXT NOT NULL UNIQUE,
+    payload_json TEXT NOT NULL DEFAULT '{}',
+    created_by_event INTEGER,
+    last_error TEXT,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX jobs_state ON jobs(state, not_before);
+  CREATE TABLE leases(
+    job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL,
+    holder TEXT NOT NULL,
+    heartbeat_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL
+  );
+  CREATE TABLE runs(
+    id TEXT PRIMARY KEY,
+    job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    attempt INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
+    exit_code INTEGER,
+    model TEXT,
+    session_id TEXT,
+    tmux_session TEXT,
+    dir TEXT NOT NULL,
+    tokens_json TEXT,
+    cost_usd REAL,
+    error TEXT,
+    started_at INTEGER NOT NULL,
+    finished_at INTEGER
+  );
+  CREATE INDEX runs_job ON runs(job_id, attempt);
+  CREATE TABLE timers(
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL,
+    key TEXT NOT NULL UNIQUE,
+    fire_at INTEGER NOT NULL,
+    payload_json TEXT NOT NULL DEFAULT '{}'
+  );
+  ALTER TABLE cards ADD COLUMN triage_note TEXT;
   `,
 ];

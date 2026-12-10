@@ -24,6 +24,9 @@ type Row = {
   date_updated: number;
   synced_at: number;
   gone_at: number | null;
+  triage: "ignored" | "needs_human" | null;
+  triage_note: string | null;
+  work_number: number | null;
 };
 
 const toCard = (r: Row): Card => ({
@@ -38,12 +41,20 @@ const toCard = (r: Row): Card => ({
   dateUpdated: r.date_updated,
   syncedAt: r.synced_at,
   goneAt: r.gone_at,
+  triage: r.triage,
+  triageNote: r.triage_note,
+  workNumber: r.work_number,
 });
 
 export type UpsertResult = "inserted" | "updated" | "unchanged";
 
 export function cardsRepo(sqlite: Database) {
-  const columns = "project_id, id, custom_id, name, status, status_type, list_id, url, date_updated, synced_at, gone_at";
+  // Triage counts only while the card is as it was when triaged; a card's work is its live (not cancelled) one.
+  const columns = `project_id, id, custom_id, name, status, status_type, list_id, url, date_updated, synced_at, gone_at,
+    CASE WHEN triage_at = date_updated THEN triage END AS triage,
+    CASE WHEN triage_at = date_updated THEN triage_note END AS triage_note,
+    (SELECT MIN(w.number) FROM work_cards wc JOIN works w ON w.id = wc.work_id
+      WHERE wc.project_id = cards.project_id AND wc.card_id = cards.id AND w.status != 'cancelled') AS work_number`;
   return {
     // Stores a task if it is new, or newer than the stored copy (by date_updated), or was marked gone.
     upsert(projectId: string, task: CardInput, now = Date.now()): UpsertResult {
@@ -81,6 +92,31 @@ export function cardsRepo(sqlite: Database) {
     get(projectId: string, id: string): Card | null {
       const r = sqlite.query<Row, [string, string]>(`SELECT ${columns} FROM cards WHERE project_id = ? AND id = ?`).get(projectId, id);
       return r ? toCard(r) : null;
+    },
+
+    // The whole ClickUp task as last fetched.
+    raw(projectId: string, id: string): Record<string, unknown> | null {
+      const r = sqlite.query<{ raw_json: string }, [string, string]>("SELECT raw_json FROM cards WHERE project_id = ? AND id = ?").get(projectId, id);
+      return r ? JSON.parse(r.raw_json) : null;
+    },
+
+    // Cards work creation should look at: in `status`, not gone, in no live work, and not triaged as they are now.
+    // `includeTriaged`: also cards already ignored or waiting on a human (a requested regroup).
+    candidates(projectId: string, status: string, o: { includeTriaged?: boolean } = {}): Card[] {
+      return sqlite
+        .query<Row, [string, string, number]>(
+          `SELECT * FROM (SELECT ${columns}, triage_at AS t_at FROM cards WHERE project_id = ? AND status = ? COLLATE NOCASE AND gone_at IS NULL)
+           WHERE work_number IS NULL AND (? OR t_at IS NULL OR t_at != date_updated) ORDER BY date_updated`,
+        )
+        .all(projectId, status, o.includeTriaged ? 1 : 0)
+        .map(toCard);
+    },
+
+    // Records work creation's decision about a card, as of its date_updated then.
+    setTriage(projectId: string, id: string, triage: "ignored" | "needs_human", note: string, dateUpdated: number): void {
+      sqlite
+        .query("UPDATE cards SET triage = ?, triage_note = ?, triage_at = ? WHERE project_id = ? AND id = ?")
+        .run(triage, note, dateUpdated, projectId, id);
     },
 
     // Newest change first. Cards marked gone are left out.

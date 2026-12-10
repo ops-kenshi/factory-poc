@@ -52,15 +52,29 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
         continue;
       }
       const at: Seg[] = [{ text: "  " }, { text: plain(plan.path), bold: true }];
-      const lines: Seg[][] =
-        plan.into === "new"
-          ? [[{ text: "That folder has files in it, so factory creates a new folder for the repo:" }], at, [], [dimSeg("The folder you gave stays as it is; the new one is the repo's root.")]]
-          : plan.folderExists
-            ? [[{ text: "That folder is empty, so the repo is cloned straight into it:" }], at, [], [dimSeg("It becomes the repo's root; no new folder is made.")]]
-            : [[{ text: "That folder doesn't exist yet: factory creates it and clones the repo into it:" }], at, [], [dimSeg("It becomes the repo's root.")]];
-      if (!(await m.confirm(plan.into === "new" ? "Clone into a new folder?" : "Clone into this folder?", lines, "Clone", "Choose another folder"))) continue;
+      const clear = plan.into === "clear" && plan.contents;
+      if (clear) {
+        const { count, names, holdIn } = plan.contents!;
+        const shown = names.map((n): Seg[] => [{ text: `  ${plain(n)}` }]);
+        if (count > names.length) shown.push([dimSeg(`  and ${count - names.length} more`)]);
+        const lines: Seg[][] = [
+          [{ text: `That folder has ${count} thing${count === 1 ? "" : "s"} in it:` }],
+          at,
+          ...shown,
+          [],
+          [{ text: "To clone the repo into it, factory clears it first.", fg: theme.waiting }],
+          [dimSeg(`Its contents are moved to ${plain(holdIn)}, not deleted, and put back if the clone fails.`)],
+        ];
+        if (!(await m.confirm("Clear this folder?", lines, "Yes, clear it and clone", "No, choose another folder", { safe: true }))) continue;
+      } else {
+        const lines: Seg[][] = plan.folderExists
+          ? [[{ text: "That folder is empty, so the repo is cloned straight into it:" }], at, [], [dimSeg("It becomes the repo's root.")]]
+          : [[{ text: "That folder doesn't exist yet: factory creates it and clones the repo into it:" }], at, [], [dimSeg("It becomes the repo's root.")]];
+        if (!(await m.confirm("Clone into this folder?", lines, "Clone", "Choose another folder"))) continue;
+      }
       try {
-        const cloned = await m.busy("Repo", `Cloning ${url}…`, client.post<{ path: string }>("/setup/repo/clone", { url, path: plan.path }, 30 * 60_000));
+        const body = { url, path: plan.path, clear: !!clear };
+        const cloned = await m.busy("Repo", `Cloning ${url}…`, client.post<{ path: string }>("/setup/repo/clone", body, 30 * 60_000));
         return cloned.path;
       } catch (err) {
         await fail("Clone", err);

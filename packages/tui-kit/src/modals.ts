@@ -535,9 +535,14 @@ export class Modals {
     });
   }
 
-  /** A yes/no question (amber). */
-  async confirm(title: string, body: Seg[][], yes = "Yes", no = "No"): Promise<boolean> {
-    return (await this.pick(title, [{ label: yes, value: true, default: true }, { label: no, value: false }], { note: body, tone: "ask" })) === true;
+  /** A yes/no question (amber). `safe`: "no" is the suggested choice and the cursor starts on it (for something that
+   * can't be taken back lightly). */
+  async confirm(title: string, body: Seg[][], yes = "Yes", no = "No", o: { safe?: boolean } = {}): Promise<boolean> {
+    const items = [
+      { label: yes, value: true, default: !o.safe },
+      { label: no, value: false, default: !!o.safe },
+    ];
+    return (await this.pick(title, items, { note: body, tone: "ask" })) === true;
   }
 
   /** Something to read; enter or esc closes it. */

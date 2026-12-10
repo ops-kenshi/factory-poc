@@ -45,6 +45,15 @@ export function snapshotRoutes(route: RouteFn, o: { db: Db; log: EventLog; click
     }
   };
 
+  // The footprints a restore to `s` undoes; `kinds` (in the body) keeps only those kinds, e.g. ["comment.create"].
+  const toUndo = async (s: { projectId: string; seq: number }, req: Request) => {
+    const b = (await req.json().catch(() => ({}))) as { kinds?: unknown; overwrite?: unknown };
+    const kinds = Array.isArray(b.kinds) ? b.kinds.filter((k): k is string => typeof k === "string") : null;
+    const all = db.footprints.after(s.projectId, s.seq);
+    const overwrite = Array.isArray(b.overwrite) ? b.overwrite.filter((x): x is string => typeof x === "string") : [];
+    return { footprints: kinds ? all.filter((f) => kinds.includes(f.kind)) : all, overwrite };
+  };
+
   route("GET", "/projects/:id/footprints", ({ params, url }) => {
     const limit = Math.min(2000, Number(url.searchParams.get("limit") ?? 500) || 500);
     return json(db.footprints.list(project(params.id!).id, { limit }));
@@ -71,10 +80,12 @@ export function snapshotRoutes(route: RouteFn, o: { db: Db; log: EventLog; click
     return json({ ok: true });
   });
 
-  route("POST", "/snapshots/:id/restore/plan", async ({ params }) => {
+  // POST /snapshots/:id/restore/plan {kinds?}  and  POST /snapshots/:id/restore {overwrite, kinds?}
+  route("POST", "/snapshots/:id/restore/plan", async ({ params, req }) => {
     const s = snapshot(params.id!);
+    const { footprints } = await toUndo(s, req);
     const a = await api();
-    const plan = await upstream(() => checkRestore(a, db.footprints.after(s.projectId, s.seq)));
+    const plan = await upstream(() => checkRestore(a, footprints));
     return json({ snapshot: s, ...plan } satisfies RestorePreview);
   });
 
@@ -82,10 +93,9 @@ export function snapshotRoutes(route: RouteFn, o: { db: Db; log: EventLog; click
     const s = snapshot(params.id!);
     const busy = db.jobs.open(s.projectId);
     if (busy.length) throw new HttpError(409, `A ${busy[0]!.type} job is still running or waiting for a retry; cancel its work or let it finish first`);
-    const b = (await req.json().catch(() => ({}))) as { overwrite?: unknown };
-    const overwrite = Array.isArray(b.overwrite) ? b.overwrite.filter((x): x is string => typeof x === "string") : [];
+    const { footprints, overwrite } = await toUndo(s, req);
     const a = await api();
-    const result = await upstream(() => restore(a, db, db.footprints.after(s.projectId, s.seq), overwrite));
+    const result = await upstream(() => restore(a, db, footprints, overwrite));
     log.append({ kind: "snapshot.restored", source: "api", projectId: s.projectId, payload: { id: s.id, name: s.name, ...result } });
     // The cards' statuses as ClickUp has them now; a failed sync doesn't undo the restore.
     await o.projects.sync(s.projectId).catch(() => {});

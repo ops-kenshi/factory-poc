@@ -208,4 +208,6 @@ The kit is `packages/tui-kit`:
 | Popup box, `▶` cursor | ✓ | ✓ | ✓ |
 | Search (`/` filter, highlighted matches) | -- | `/` filters pick lists; no highlight yet | `/` filters pick lists; no highlight yet |
 
+The main screen's work detail has Overview (with the stage strip), Log (the newest run's output, refreshed every 2 s) and Plan tabs; `g`, `x` and `r` confirm in amber popups, and `a` suspends the screen for `tmux attach`.
+
 Onboarding and settings are popups over the main screen (`tui-kit/src/modals.ts`: pick lists, text fields, confirmations, a busy spinner), so they have no panels of their own.

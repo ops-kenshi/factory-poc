@@ -57,7 +57,7 @@ export function cloneName(url: string): string {
   return name;
 }
 
-export const looksLikeGitUrl = (s: string) => /^(https?:\/\/|ssh:\/\/|git@|[\w.-]+@[\w.-]+:)/.test(s.trim());
+export { looksLikeGitUrl } from "@factory/core";
 
 // Clones `url` into `<parent>/<name>`. Returns the new checkout's path.
 export async function cloneRepo(url: string, parent: string): Promise<{ path: string; output: string; ms: number }> {

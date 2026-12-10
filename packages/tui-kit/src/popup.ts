@@ -1,38 +1,47 @@
-// The popup box (docs/tui-theme.md "Popups and prompts"): a left and a right border only, green, or amber for a
-// question. Its title is its first row, bold; its keys a dim, right-aligned last row.
+// The popup box (docs/tui-theme.md "Popups and prompts"): a rounded border, green, or amber for a question. Its title
+// is bold on the top border at the left, with optional dim text (such as a browser's folder) at the right end of it.
+// Its keys are a dim, right-aligned last row inside.
 import { BoxRenderable, type BoxOptions, type CliRenderer, type OptimizedBuffer, TextRenderable } from "@opentui/core";
 import { cutLeft } from "./browse.ts";
-import { cut, type Seg, styled, wrapSegs } from "./text.ts";
+import { cut, drawSegs, type Seg, styled, wrapSegs } from "./text.ts";
 import { theme } from "./theme.ts";
 
 export class Popup {
   readonly node: BoxRenderable;
-  private titleText: TextRenderable;
   private bodyText: TextRenderable;
   private keysText: TextRenderable;
-  /** "ask" for a question or confirmation (amber), "ok" otherwise (green). */
-  tone: "ok" | "ask" = "ok";
-  // Columns for text: the width less the padding (the borders are drawn in it).
+  private _tone: "ok" | "ask" = "ok";
+  // Columns for text: the width less the border and the padding.
   private inner: number;
+  private title = "";
+  private right = "";
 
   constructor(renderer: CliRenderer, o: Omit<BoxOptions, "border"> = {}) {
-    this.node = new BoxRenderable(renderer, { flexDirection: "column", paddingX: 2, flexShrink: 0, ...o });
+    this.node = new BoxRenderable(renderer, {
+      flexDirection: "column",
+      paddingX: 1,
+      flexShrink: 0,
+      ...o,
+      border: true,
+      borderStyle: "rounded",
+      borderColor: theme.focus,
+    });
     this.inner = (typeof o.width === "number" ? o.width : 72) - 4;
     // Text is wrapped here, not by the renderer, so the box's height can be counted from it.
-    this.titleText = new TextRenderable(renderer, { content: "", wrapMode: "none" });
     this.bodyText = new TextRenderable(renderer, { content: "", wrapMode: "none" });
     this.keysText = new TextRenderable(renderer, { content: "", alignSelf: "flex-end", wrapMode: "none" });
-    this.node.add(this.titleText);
     this.node.add(this.bodyText);
     this.node.add(this.keysText);
-    this.node.renderAfter = (buf: OptimizedBuffer) => {
-      const c = this.tone === "ask" ? theme.waiting : theme.focus;
-      const { x, y } = this.node;
-      for (let r = 0; r < this.node.height; r++) {
-        buf.drawText("▕", x, y + r, c);
-        buf.drawText("▏", x + this.node.width - 1, y + r, c);
-      }
-    };
+    this.node.renderAfter = (buf: OptimizedBuffer) => this.paintBorder(buf);
+  }
+
+  /** "ask" for a question or confirmation (amber), "ok" otherwise (green). */
+  get tone() {
+    return this._tone;
+  }
+  set tone(t: "ok" | "ask") {
+    this._tone = t;
+    this.node.borderColor = t === "ask" ? theme.waiting : theme.focus;
   }
 
   /** A new width (the browser is wider than the other popups). */
@@ -43,17 +52,15 @@ export class Popup {
 
   /** Body lines are Segs; untrusted text in them must already be plain(). Lines are word-wrapped to the box; its
    * height follows the wrapped rows, capped at `maxBody` body rows (the rest is cut). `right`: dim text at the right
-   * end of the title row (cut from the left to fit), such as the folder a browser is in. */
-  // Returns the new height: the node's own `height` is the laid-out one, which lags until the next render.
+   * end of the top border (cut from the left to fit), such as the folder a browser is in. Returns the new height:
+   * the node's own `height` is the laid-out one, which lags until the next render. */
   set(title: string, body: Seg[][], keys: Seg[], maxBody = 12, right?: string): number {
-    const titleRows = right
-      ? [titleRow(title, right, this.inner)]
-      : wrapSegs([{ text: title, bold: true }], this.inner);
+    this.title = title;
+    this.right = right ?? "";
     const rows = body.flatMap((line) => wrapSegs(line, this.inner)).slice(0, maxBody);
-    this.titleText.content = styled(...titleRows);
     this.bodyText.content = styled(...rows);
     this.keysText.content = styled(keys);
-    const height = titleRows.length + rows.length + 1;
+    const height = rows.length + 3;
     this.node.height = height;
     this.node.requestRender();
     return height;
@@ -65,12 +72,18 @@ export class Popup {
   set visible(v: boolean) {
     this.node.visible = v;
   }
-}
 
-// The title on the left and `right` (dim) at the row's right end, on one row.
-function titleRow(title: string, right: string, width: number): Seg[] {
-  const t = cut(title, Math.max(8, Math.floor(width / 2)));
-  const room = width - Bun.stringWidth(t) - 2;
-  const r = cutLeft(right, Math.max(1, room));
-  return [{ text: t, bold: true }, { text: " ".repeat(Math.max(2, width - Bun.stringWidth(t) - Bun.stringWidth(r))) }, { text: r, fg: theme.dim }];
+  // ╭─ Title ───────────── ~/dev/app ─╮
+  private paintBorder(buf: OptimizedBuffer) {
+    const { x, y } = this.node;
+    const w = this.node.width;
+    if (w < 8) return;
+    const end = x + w - 2;
+    const room = w - 4;
+    const title = cut(this.title, Math.max(4, this.right ? Math.floor(room * 0.6) : room - 2));
+    const titleEnd = drawSegs(buf, [{ text: ` ${title} `, bold: true }], x + 2, y, end);
+    if (!this.right) return;
+    const r = cutLeft(this.right, Math.max(1, end - titleEnd - 4));
+    drawSegs(buf, [{ text: ` ${r} `, fg: theme.dim }], end - Bun.stringWidth(r) - 2, y, end);
+  }
 }

@@ -1,0 +1,25 @@
+{
+  "name": "@factory/tui",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "version": "0.1.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "bin": {
+    "factory": "src/main.ts"
+  },
+  "dependencies": {
+    "@factory/agent": "workspace:*",
+    "@factory/core": "workspace:*",
+    "@factory/tui-kit": "workspace:*",
+    "@opentui/core": "0.9.15"
+  }
+}

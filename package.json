@@ -1,0 +1,18 @@
+{
+  "name": "factory",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "workspaces": ["packages/*", "packages/clickup/vendor/*"],
+  "scripts": {
+    "tui": "bun packages/tui/src/main.ts",
+    "daemon": "bun packages/daemon/src/main.ts run",
+    "typecheck": "tsc --noEmit -p .",
+    "test": "bun test"
+  }
+}

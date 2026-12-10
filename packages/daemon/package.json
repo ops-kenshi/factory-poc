@@ -1,0 +1,23 @@
+{
+  "name": "@factory/daemon",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "version": "0.1.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@factory/agent": "workspace:*",
+    "@factory/clickup": "workspace:*",
+    "@factory/core": "workspace:*",
+    "@factory/db": "workspace:*",
+    "@factory/git": "workspace:*"
+  }
+}

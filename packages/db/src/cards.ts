@@ -46,7 +46,8 @@ const toCard = (r: Row): Card => ({
   workNumber: r.work_number,
 });
 
-// "status": stored, but only the status (and the times that move with it) changed, as when factory moves a card.
+// "status": stored, but only the status (and the times that move with it) changed, as when factory moves a card; or
+// the update is factory's own (its date_updated is the one factory's last change left: see touched()).
 export type UpsertResult = "inserted" | "updated" | "status" | "unchanged";
 
 // Fields that change with a status move alone.
@@ -54,10 +55,11 @@ const STATUS_FIELDS = ["status", "date_updated", "date_closed", "date_done", "or
 const content = (task: Record<string, unknown>) => JSON.stringify(task, (k, v) => (STATUS_FIELDS.includes(k) ? undefined : v));
 
 export function cardsRepo(sqlite: Database) {
-  // Triage counts only while the card is as it was when triaged; a card's work is its live (not cancelled) one.
+  // Triage counts until someone (not factory) updates the card after it; a card's work is its live (not cancelled) one.
+  const triaged = "triage_at >= COALESCE(human_at, date_updated)";
   const columns = `project_id, id, custom_id, name, status, status_type, list_id, url, date_updated, synced_at, gone_at,
-    CASE WHEN triage_at = date_updated THEN triage END AS triage,
-    CASE WHEN triage_at = date_updated THEN triage_note END AS triage_note,
+    CASE WHEN ${triaged} THEN triage END AS triage,
+    CASE WHEN ${triaged} THEN triage_note END AS triage_note,
     (SELECT MIN(w.number) FROM work_cards wc JOIN works w ON w.id = wc.work_id
       WHERE wc.project_id = cards.project_id AND wc.card_id = cards.id AND w.status != 'cancelled') AS work_number`;
   return {
@@ -65,18 +67,21 @@ export function cardsRepo(sqlite: Database) {
     upsert(projectId: string, task: CardInput, now = Date.now()): UpsertResult {
       const dateUpdated = Number(task.date_updated ?? 0);
       const stored = sqlite
-        .query<{ date_updated: number; gone_at: number | null; raw_json: string }, [string, string]>(
-          "SELECT date_updated, gone_at, raw_json FROM cards WHERE project_id = ? AND id = ?",
+        .query<{ date_updated: number; gone_at: number | null; raw_json: string; touched_at: number | null }, [string, string]>(
+          "SELECT date_updated, gone_at, raw_json, touched_at FROM cards WHERE project_id = ? AND id = ?",
         )
         .get(projectId, task.id);
       if (stored && stored.date_updated >= dateUpdated && stored.gone_at === null) return "unchanged";
+      // Factory's own change (a status move, a comment, a tag): it doesn't count as someone updating the card.
+      const own = stored?.touched_at === dateUpdated;
       sqlite
         .query(
-          `INSERT INTO cards(project_id, id, custom_id, name, status, status_type, list_id, url, date_updated, raw_json, synced_at)
-           VALUES ($project_id, $id, $custom_id, $name, $status, $status_type, $list_id, $url, $date_updated, $raw_json, $now)
+          `INSERT INTO cards(project_id, id, custom_id, name, status, status_type, list_id, url, date_updated, raw_json, synced_at, human_at)
+           VALUES ($project_id, $id, $custom_id, $name, $status, $status_type, $list_id, $url, $date_updated, $raw_json, $now, $date_updated)
            ON CONFLICT(project_id, id) DO UPDATE SET custom_id = $custom_id, name = $name, status = $status,
              status_type = $status_type, list_id = $list_id, url = $url, date_updated = $date_updated,
-             raw_json = $raw_json, synced_at = $now, gone_at = NULL`,
+             raw_json = $raw_json, synced_at = $now, gone_at = NULL,
+             human_at = CASE WHEN $own THEN human_at ELSE $date_updated END`,
         )
         .run({
           project_id: projectId,
@@ -90,8 +95,10 @@ export function cardsRepo(sqlite: Database) {
           date_updated: dateUpdated,
           raw_json: JSON.stringify(task),
           now,
+          own: own ? 1 : 0,
         });
       if (!stored) return "inserted";
+      if (own) return "status";
       return content(JSON.parse(stored.raw_json)) === content(task as unknown as Record<string, unknown>) ? "status" : "updated";
     },
 
@@ -126,11 +133,18 @@ export function cardsRepo(sqlite: Database) {
       const marks = statuses.map(() => "?").join(", ");
       return sqlite
         .query<Row, (string | number)[]>(
-          `SELECT * FROM (SELECT ${columns}, triage_at AS t_at FROM cards WHERE project_id = ? AND status COLLATE NOCASE IN (${marks}) AND gone_at IS NULL)
-           WHERE work_number IS NULL AND (? OR t_at IS NULL OR t_at != date_updated) ORDER BY date_updated`,
+          `SELECT * FROM (SELECT ${columns}, triage_at AS t_at, COALESCE(human_at, date_updated) AS h_at FROM cards
+             WHERE project_id = ? AND status COLLATE NOCASE IN (${marks}) AND gone_at IS NULL)
+           WHERE work_number IS NULL AND (? OR t_at IS NULL OR t_at < h_at) ORDER BY date_updated`,
         )
         .all(projectId, ...statuses, o.includeTriaged ? 1 : 0)
         .map(toCard);
+    },
+
+    // After factory changed a card in ClickUp: the date_updated that left, so a sync that sees it knows it's factory's.
+    touched(projectId: string, id: string, dateUpdated: number): void {
+      if (!dateUpdated) return;
+      sqlite.query("UPDATE cards SET touched_at = ? WHERE project_id = ? AND id = ?").run(dateUpdated, projectId, id);
     },
 
     // Records work creation's decision about a card, as of its date_updated then.

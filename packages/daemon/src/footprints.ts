@@ -10,6 +10,14 @@ type Who = { projectId: string; workId?: string | null; jobId?: string | null; r
 export const hasTag = (task: { tags?: { name: string }[] }, tag: string) => (task.tags ?? []).some((t) => t.name.toLowerCase() === tag.toLowerCase());
 
 export function tracked(api: Api, db: Db, who: Who) {
+  // After each write: the card's new date_updated, so the next sync knows that update was factory's (db.cards.touched).
+  const touch = async (cardId: string) => {
+    try {
+      db.cards.touched(who.projectId, cardId, Number((await api.getTask(cardId)).date_updated ?? 0));
+    } catch {
+      // Not knowing only means the card counts as updated: it's grouped again or its work flagged, as before.
+    }
+  };
   return {
     // Sets a card's status, recording what it was. Nothing happens (and nothing is recorded) when it's there already.
     async setStatus(cardId: string, status: string): Promise<boolean> {
@@ -17,12 +25,14 @@ export function tracked(api: Api, db: Db, who: Who) {
       if (live !== null && live.toLowerCase() === status.toLowerCase()) return false;
       await api.setStatus(cardId, status);
       db.footprints.record({ ...who, cardId, kind: "status", target: "status", before: live, after: status });
+      await touch(cardId);
       return true;
     },
 
     async addComment(cardId: string, text: string): Promise<string> {
       const { id } = await api.addComment(cardId, text);
       db.footprints.record({ ...who, cardId, kind: "comment.create", target: String(id), before: null, after: text });
+      await touch(cardId);
       return String(id);
     },
 
@@ -31,6 +41,7 @@ export function tracked(api: Api, db: Db, who: Who) {
       if (hasTag(await api.getTask(cardId), tag)) return false;
       await api.addTag(cardId, tag);
       db.footprints.record({ ...who, cardId, kind: "tag.add", target: `tag:${tag}`, before: "off", after: "on" });
+      await touch(cardId);
       return true;
     },
 
@@ -39,6 +50,7 @@ export function tracked(api: Api, db: Db, who: Who) {
       if (!hasTag(await api.getTask(cardId), tag)) return false;
       await api.removeTag(cardId, tag);
       db.footprints.record({ ...who, cardId, kind: "tag.remove", target: `tag:${tag}`, before: "on", after: "off" });
+      await touch(cardId);
       return true;
     },
 
@@ -46,6 +58,7 @@ export function tracked(api: Api, db: Db, who: Who) {
       const old = (await api.getComments(cardId)).find((c) => String(c.id) === commentId)?.comment_text ?? null;
       await api.updateComment(commentId, text);
       db.footprints.record({ ...who, cardId, kind: "comment.edit", target: commentId, before: old, after: text });
+      await touch(cardId);
     },
   };
 }

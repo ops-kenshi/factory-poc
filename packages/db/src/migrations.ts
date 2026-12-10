@@ -209,4 +209,15 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX snapshots_project ON snapshots(project_id, seq);
   `,
+  // 5: which of a card's updates were factory's own. touched_at: the date_updated factory's last change to it left;
+  // human_at: the date_updated of its last update that wasn't factory's. Grouping's verdict on a card holds until
+  // human_at moves past it. Cards factory has already written to since they were triaged keep their verdict.
+  `
+  ALTER TABLE cards ADD COLUMN touched_at INTEGER;
+  ALTER TABLE cards ADD COLUMN human_at INTEGER;
+  UPDATE cards SET human_at = CASE
+    WHEN triage_at IS NOT NULL AND triage_at < date_updated
+      AND EXISTS (SELECT 1 FROM footprints f WHERE f.project_id = cards.project_id AND f.card_id = cards.id AND f.at >= cards.triage_at)
+    THEN triage_at ELSE date_updated END;
+  `,
 ];

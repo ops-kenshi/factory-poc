@@ -1,24 +1,116 @@
 // A card's comments, read from ClickUp when the TUI opens the card (the TUI never talks to ClickUp itself).
-//   GET   /projects/:id/cards/:card/comments   newest first
+//   GET   /projects/:id/cards/:card/comments          newest first, each with its images
+//   GET   /projects/:id/cards/:card/images/:key       an image's bytes (the card's attachment with that id)
 import type { ClickUp } from "@factory/clickup";
 import type { CardComment } from "@factory/core";
 import type { Db } from "@factory/db";
 import { HttpError, json, type RouteFn } from "./server.ts";
 
-export function commentRoutes(route: RouteFn, o: { db: Db; clickup: () => Promise<ClickUp> }): void {
-  route("GET", "/projects/:id/cards/:card/comments", async ({ params }) => {
-    const p = o.db.projects.get(params.id!);
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
+// Images downloaded lately, by attachment id (an attachment never changes): up to about 64 MB.
+const CACHE_BYTES = 64 * 1024 * 1024;
+
+// An attachment's id, as every URL to it carries it: /<team>/<id>/<name>. A comment's own link to an image opens
+// ClickUp's viewer page; this is how it's matched to the card's attachment, whose link downloads the file.
+export function attachmentKey(url: string): string {
+  try {
+    return new URL(url).pathname.split("/")[2] || url;
+  } catch {
+    return url;
+  }
+}
+
+// The images embedded in a comment's rich content (its `comment` blocks), in order. comment_text only has a
+// filename for them.
+export function commentImages(blocks: unknown): { key: string; name: string }[] {
+  if (!Array.isArray(blocks)) return [];
+  return blocks.flatMap((b) => {
+    const image = b?.type === "image" ? b.image : null;
+    if (!image || typeof image.url !== "string") return [];
+    const name = String(image.name ?? image.title ?? "image");
+    return [{ key: attachmentKey(image.url), name: safeDecode(name) }];
+  });
+}
+
+const safeDecode = (s: string) => {
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+};
+
+export function commentRoutes(route: RouteFn, o: { db: Db; clickup: () => Promise<ClickUp>; download?: typeof fetch }): void {
+  const cache = new Map<string, { bytes: Uint8Array; type: string }>();
+  let cached = 0;
+  const remember = (key: string, v: { bytes: Uint8Array; type: string }) => {
+    cache.set(key, v);
+    cached += v.bytes.length;
+    for (const [k, old] of cache) {
+      if (cached <= CACHE_BYTES || k === key) break;
+      cache.delete(k);
+      cached -= old.bytes.length;
+    }
+  };
+  const card = (projectId: string, cardId: string) => {
+    const p = o.db.projects.get(projectId);
     if (!p) throw new HttpError(404, "No such project");
-    if (!o.db.cards.get(p.id, params.card!)) throw new HttpError(404, "No such card");
-    let comments;
+    if (!o.db.cards.get(p.id, cardId)) throw new HttpError(404, "No such card");
+    return p;
+  };
+  // The card's image attachments (each with a link that downloads it), by id.
+  const attachments = async (cardId: string) => {
+    const task = await (await o.clickup()).api.getTask(cardId);
+    return new Map(
+      (task.attachments ?? [])
+        .filter((a) => IMAGE_EXTENSIONS.has(String(a.extension ?? "").toLowerCase()) && a.url)
+        .map((a) => [attachmentKey(a.url), a.url] as const),
+    );
+  };
+  const upstream = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
-      comments = await (await o.clickup()).api.getComments(params.card!);
+      return await fn();
     } catch (err) {
+      if (err instanceof HttpError) throw err;
       throw new HttpError(502, err instanceof Error ? err.message : String(err));
     }
+  };
+
+  route("GET", "/projects/:id/cards/:card/comments", async ({ params }) => {
+    card(params.id!, params.card!);
+    const comments = await upstream(async () => (await o.clickup()).api.getComments(params.card!));
+    const images = comments.map((c) => commentImages((c as { comment?: unknown }).comment));
+    // Which images download: only asked when there are some.
+    const files = images.some((l) => l.length) ? await upstream(() => attachments(params.card!)) : new Map<string, string>();
     const out: CardComment[] = comments
-      .map((c) => ({ id: String(c.id), author: c.user?.username ?? "someone", text: c.comment_text ?? "", date: Number(c.date) || 0 }))
+      .map((c, i) => ({
+        id: String(c.id),
+        author: c.user?.username ?? "someone",
+        text: c.comment_text ?? "",
+        date: Number(c.date) || 0,
+        images: images[i]!.map((m) => ({ key: files.has(m.key) ? m.key : null, name: m.name })),
+      }))
       .sort((a, b) => b.date - a.date);
     return json(out);
+  });
+
+  route("GET", "/projects/:id/cards/:card/images/:key", async ({ params }) => {
+    card(params.id!, params.card!);
+    const key = params.key!;
+    let got = cache.get(key);
+    if (!got) {
+      got = await upstream(async () => {
+        const url = (await attachments(params.card!)).get(key);
+        if (!url) throw new HttpError(404, "No such image on the card");
+        const res = await (o.download ?? fetch)(url, { signal: AbortSignal.timeout(30_000) });
+        const type = res.headers.get("content-type") ?? "";
+        if (!res.ok) throw new HttpError(502, `The image didn't download (${res.status})`);
+        // An unsigned link gets ClickUp's viewer page instead.
+        if (!type.startsWith("image/")) throw new HttpError(502, `Not an image (${type || "no type"})`);
+        return { bytes: new Uint8Array(await res.arrayBuffer()), type };
+      });
+      remember(key, got);
+    }
+    return new Response(got.bytes, { headers: { "content-type": got.type, "cache-control": "private, max-age=86400" } });
   });
 }

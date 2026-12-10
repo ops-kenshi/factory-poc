@@ -53,6 +53,9 @@ export interface CardComment {
   text: string;
   // Milliseconds since the epoch.
   date: number;
+  // The images in it, in order: `key` is its attachment's id, for GET /projects/:id/cards/:card/images/:key (null
+  // when the card has no copy that downloads: shown by name only).
+  images: { key: string | null; name: string }[];
 }
 
 export interface SyncState {

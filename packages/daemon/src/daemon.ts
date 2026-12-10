@@ -60,6 +60,8 @@ export interface DaemonDeps {
   loop?: boolean;
   // gh's path for Delivery (default: found on PATH; null when it isn't there).
   gh?: string | null;
+  // How a card's image attachment is downloaded (default: fetch; its link is signed, no token is sent).
+  download?: typeof fetch;
 }
 
 export type DaemonConfig = Pick<MachineConfig, "home" | "port" | "tokenSource" | "syncOverlapMs">;
@@ -129,7 +131,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
       });
       workRoutes(route, { db, log });
       snapshotRoutes(route, { db, log, clickup, projects });
-      commentRoutes(route, { db, clickup });
+      commentRoutes(route, { db, clickup, download: deps.download });
     },
   });
   const server = deps.listen === false ? null : listen(config.port, fetch);

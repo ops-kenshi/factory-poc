@@ -5,7 +5,8 @@ import type { CardComment, Project } from "@factory/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { commentImages } from "./comment-routes.ts";
+import { commentImages, commentLines } from "./comment-routes.ts";
+import { isNeedsInfoComment } from "./stages.ts";
 import { type Daemon, startDaemon } from "./daemon.ts";
 
 const PNG = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
@@ -96,4 +97,52 @@ test("an image's bytes are served from the card's attachment, once, and only an 
 test("blocks that aren't images, or aren't shaped as expected, give no images", () => {
   expect(commentImages(undefined)).toEqual([]);
   expect(commentImages([{ text: "hi" }, { type: "image" }, { type: "image", image: { url: 5 } }, null])).toEqual([]);
+});
+
+test("a comment's rich text becomes lines with their formatting", () => {
+  const lines = commentLines([
+    { text: "Title" },
+    { text: "\n", attributes: { header: 2 } },
+    { text: "Use " },
+    { text: "this", attributes: { bold: true, italic: true } },
+    { text: " and " },
+    { text: "x()", attributes: { code: true } },
+    { text: " see " },
+    { text: "docs", attributes: { link: "https://example.com" } },
+    { text: "\n" },
+    { text: "one" },
+    { text: "\n", attributes: { list: { list: "ordered" } } },
+    { text: "nested" },
+    { text: "\n", attributes: { list: { list: "bullet" }, indent: 1 } },
+    { text: "quoted\nlines" },
+    { text: "\n", attributes: { blockquote: true } },
+    { type: "image", image: { url: "https://x/t1/a/b.png" } },
+    { text: "\n" },
+  ]);
+  expect(lines).toEqual([
+    { spans: [{ text: "Title" }], header: 2 },
+    {
+      spans: [
+        { text: "Use " },
+        { text: "this", bold: true, italic: true },
+        { text: " and " },
+        { text: "x()", code: true },
+        { text: " see " },
+        { text: "docs", link: "https://example.com" },
+      ],
+    },
+    { spans: [{ text: "one" }], list: "ordered" },
+    { spans: [{ text: "nested" }], list: "bullet", indent: 1 },
+    // A "\n" inside a block ends a line too; the line's own attributes come with the last one.
+    { spans: [{ text: "quoted" }] },
+    { spans: [{ text: "lines" }], quote: true },
+  ]);
+  expect(commentLines(undefined)).toEqual([]);
+});
+
+test("factory's needs-info comment is known by its parts, however ClickUp writes its list", () => {
+  const text = "[factory] This card needs more information before factory can work on it:\n• Which page?\n• Which browser?\nAdd it to the card…";
+  expect(isNeedsInfoComment(text, ["Which page?", "Which browser?"])).toBe(true);
+  expect(isNeedsInfoComment(text, ["Which page?", "Which OS?"])).toBe(false);
+  expect(isNeedsInfoComment("Which page? Which browser?", ["Which page?"])).toBe(false);
 });

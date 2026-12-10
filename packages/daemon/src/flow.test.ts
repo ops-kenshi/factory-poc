@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { type AgentSpec, type Launcher, readExitCode } from "@factory/agent";
 import { connect } from "@factory/clickup";
-import type { Card, Project, Work } from "@factory/core";
+import type { Card, CardComment, Project, Work } from "@factory/core";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,6 +25,8 @@ let tasks = [task("a", "ready for ai", 1_000), task("b", "ready for ai", 2_000),
 const moved: [string, string][] = [];
 // Comments per card.
 const comments = new Map<string, string[]>();
+// The rich text of each comment posted that way, by `<card>:<index>`.
+const commentBlocks = new Map<string, unknown[]>();
 const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
   const tag = u.pathname.match(/\/task\/(\w+)\/tag\/([^/]+)$/);
@@ -39,12 +41,16 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
   if (comment) {
     const list = comments.get(comment[1]!) ?? [];
     if (init?.method === "POST") {
-      comments.set(comment[1]!, [...list, JSON.parse(String(init.body)).comment_text]);
+      // Rich text: ClickUp keeps the blocks, and writes comment_text from their text.
+      const body = JSON.parse(String(init.body)) as { comment_text?: string; comment?: { text?: string }[] };
+      const text = body.comment_text ?? (body.comment ?? []).map((b) => b.text ?? "").join("").trimEnd();
+      if (body.comment) commentBlocks.set(`${comment[1]}:${list.length}`, body.comment);
+      comments.set(comment[1]!, [...list, text]);
       const t = tasks.find((x) => x.id === comment[1]);
       if (t) t.date_updated = String(Number(t.date_updated) + 1);
       return Response.json({ id: `c${list.length}` });
     }
-    return Response.json({ comments: list.map((text, i) => ({ id: `c${i}`, comment_text: text, date: "1" })) });
+    return Response.json({ comments: list.map((text, i) => ({ id: `c${i}`, comment_text: text, comment: commentBlocks.get(`${comment[1]}:${i}`), date: "1" })) });
   }
   if (init?.method === "PUT") {
     moved.push([u.pathname.split("/").at(-1)!, JSON.parse(String(init.body)).status]);
@@ -94,6 +100,7 @@ beforeEach(() => {
   started.length = 0;
   moved.length = 0;
   comments.clear();
+  commentBlocks.clear();
   home = mkdtempSync(join(tmpdir(), "factory-flow-"));
   daemon = startDaemon(
     { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
@@ -151,7 +158,21 @@ test("a sync with ready cards runs work creation once, and its answer becomes wo
   expect(tasks.find((t) => t.id === "b")!.tags).toEqual([{ name: "needs more info" }]);
   expect(comments.get("b")).toHaveLength(1);
   expect(comments.get("b")![0]).toStartWith("[factory]");
-  expect(comments.get("b")![0]).toContain("- Which page?");
+  expect(comments.get("b")![0]).toContain("Which page?");
+  // Posted as rich text: "[factory]" and what to do bold, the question a list item.
+  expect(commentBlocks.get("b:0")).toEqual(
+    expect.arrayContaining([
+      { text: "[factory]", attributes: { bold: true } },
+      { text: "Which page?" },
+      { text: "\n", attributes: { list: { list: "bullet" } } },
+      { text: "Add it to the card", attributes: { bold: true } },
+    ]),
+  );
+  // The comments route reads it back with its formatting.
+  const read1 = await read<CardComment[]>(api(`/projects/${p.id}/cards/b/comments`));
+  expect(read1[0]!.lines[0]!.spans[0]).toEqual({ text: "[factory]", bold: true });
+  expect(read1[0]!.lines[1]).toEqual({ spans: [{ text: "Which page?" }], list: "bullet" });
+  // A sync or regroup after it doesn't post it again (matched by its parts, not ClickUp's exact text).
   expect(comments.has("a")).toBe(false);
 
   // Nothing left to group: no new job. A regroup includes the triaged card.

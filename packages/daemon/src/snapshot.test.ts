@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Daemon, startDaemon } from "./daemon.ts";
 import { tracked } from "./footprints.ts";
+import { needsInfoComment } from "./stages.ts";
 
 // The fake ClickUp: statuses per card and comments by id, plus every write made to it.
 let statuses: Map<string, string>;
@@ -38,7 +39,10 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
   m = u.pathname.match(/\/task\/(\w+)\/comment$/);
   if (m && method === "POST") {
     const id = String(100 + comments.size);
-    comments.set(id, { card: m[1]!, text: body.comment_text });
+    // Rich text: ClickUp writes comment_text itself (here, list items as "- " lines).
+    const rich = (body.comment ?? []) as { text?: string; attributes?: { list?: unknown } }[];
+    const text = body.comment_text ?? rich.map((b) => (b.text === "\n" && b.attributes?.list ? "\n" : (b.text ?? ""))).join("").trimEnd();
+    comments.set(id, { card: m[1]!, text });
     return Response.json({ id: Number(id) });
   }
   if (m) return Response.json({ comments: [...comments].filter(([, c]) => c.card === m![1]).map(([id, c]) => ({ id, comment_text: c.text, date: "1" })) });
@@ -178,4 +182,13 @@ test("a restore can keep to some kinds of footprint: comments only leaves the ta
   expect(writes.filter((w) => w.startsWith("delete"))).toHaveLength(2);
   expect([...(tags.get("a") ?? [])]).toEqual(["needs more info"]);
   expect([...comments.values()].map((c) => c.text)).toEqual(["someone's note"]);
+});
+
+test("factory's rich-text comment is recorded as ClickUp writes its text, so a restore deletes it without a conflict", async () => {
+  const snap = await read<SnapshotTag>(post(`/projects/${project.id}/snapshots`, { name: "clean" }));
+  const cu = tracked(connect("pk_test", fakeFetch as never).api, daemon.db, { projectId: project.id });
+  const id = await cu.addComment("a", needsInfoComment(["Which page?"]));
+  expect(daemon.db.footprints.list(project.id, { limit: 5 })[0]!.after).toBe(comments.get(id)!.text);
+  const plan = await read<RestorePreview>(post(`/snapshots/${snap.id}/restore/plan`));
+  expect(plan.checks.map((c) => [c.kind, c.state])).toEqual([["delete", "ok"]]);
 });

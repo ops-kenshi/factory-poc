@@ -73,6 +73,7 @@ const ago = (ms: number) => `${shortDuration(Date.now() - ms)} ago`;
 // Events that change what the Cards panel shows.
 const RELOAD_ON = new Set([
   "card.upserted",
+  "card.gone",
   "sync.finished",
   "sync.failed",
   "settings.changed",

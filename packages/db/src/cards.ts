@@ -95,6 +95,19 @@ export function cardsRepo(sqlite: Database) {
       return content(JSON.parse(stored.raw_json)) === content(task as unknown as Record<string, unknown>) ? "status" : "updated";
     },
 
+    // After a full sync: the project's cards it didn't see are gone (deleted, or moved out of the folder). Their ids.
+    markGone(projectId: string, seen: string[], now = Date.now()): string[] {
+      const keep = new Set(seen);
+      const gone = sqlite
+        .query<{ id: string }, [string]>("SELECT id FROM cards WHERE project_id = ? AND gone_at IS NULL")
+        .all(projectId)
+        .map((r) => r.id)
+        .filter((id) => !keep.has(id));
+      const mark = sqlite.query("UPDATE cards SET gone_at = ? WHERE project_id = ? AND id = ?");
+      for (const id of gone) mark.run(now, projectId, id);
+      return gone;
+    },
+
     get(projectId: string, id: string): Card | null {
       const r = sqlite.query<Row, [string, string]>(`SELECT ${columns} FROM cards WHERE project_id = ? AND id = ?`).get(projectId, id);
       return r ? toCard(r) : null;

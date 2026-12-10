@@ -9,6 +9,10 @@ import type { Db } from "@factory/db";
 import type { EventLog } from "./event-log.ts";
 
 export const SOURCE = "clickup";
+// When the last full sync finished. A full sync fetches every card of the folder, so the ones it doesn't see (deleted,
+// or moved out) are marked gone: the incremental `date_updated_gt` sync never sees them leave.
+export const FULL_SOURCE = "clickup:full";
+export const FULL_SYNC_MS = 6 * 60 * 60_000;
 
 export interface IntakeOptions {
   db: Db;
@@ -35,11 +39,13 @@ export function createIntake(o: IntakeOptions) {
       const cu = await o.clickup();
       const listIds = override.length ? override : await cu.api.getListIds(folderId);
       const cursor = db.sync.get(projectId, SOURCE).cursorMs;
+      const lastFull = db.sync.get(projectId, FULL_SOURCE).lastFinishedAt;
+      const full = !cursor || !lastFull || Date.now() - lastFull >= FULL_SYNC_MS;
       const batch = await createPoller({
         api: cu.api,
         listIds,
         select: { by: "all" },
-        since: () => (cursor ? cursor - o.overlapMs : undefined),
+        since: () => (full || !cursor ? undefined : cursor - o.overlapMs),
         intervalMs: 0,
       }).tick();
 
@@ -58,8 +64,16 @@ export function createIntake(o: IntakeOptions) {
             payload: { change: result, name: task.name, status: task.status?.status ?? null },
           });
         }
+        let gone = 0;
+        if (full) {
+          for (const cardId of db.cards.markGone(projectId, batch.tasks.map((t) => t.id))) {
+            gone++;
+            log.append({ kind: "card.gone", source: SOURCE, projectId, cardId });
+          }
+          db.sync.finished(projectId, FULL_SOURCE, null);
+        }
         db.sync.finished(projectId, SOURCE, batch.maxDateUpdated ?? null);
-        log.append({ kind: "sync.finished", source: SOURCE, projectId, payload: { fetched: batch.tasks.length, changed } });
+        log.append({ kind: "sync.finished", source: SOURCE, projectId, payload: { fetched: batch.tasks.length, changed, full, gone } });
       });
       return { fetched: batch.tasks.length, changed, cursorMs: db.sync.get(projectId, SOURCE).cursorMs };
     } catch (err) {

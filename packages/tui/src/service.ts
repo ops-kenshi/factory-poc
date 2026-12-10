@@ -44,7 +44,7 @@ async function projectLines(config: MachineConfig): Promise<void> {
   const client = daemonClient(config);
   const projects = await client.get<Project[]>("/projects");
   if (!projects.length) {
-    warn("projects", `none yet: \`${config.alias}\` onboards one (M3)`);
+    warn("projects", `none yet: \`${config.alias}\` onboards one`);
     return;
   }
   for (const p of projects) {

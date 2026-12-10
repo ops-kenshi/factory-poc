@@ -5,8 +5,9 @@
 //   <alias> restart
 //   <alias> status          is it running, and each project's last sync
 //   <alias> logs [-f]       the daemon's log
-//   <alias>                 the TUI (M3); until then, status
+//   <alias>                 the TUI (starts the daemon first if it isn't running)
 import { loadConfig } from "@factory/core";
+import { runTui } from "./app.ts";
 import { BOLD, DIM, logs, start, status, stop } from "./service.ts";
 
 const config = loadConfig();
@@ -17,6 +18,7 @@ const usage = () =>
     [
       `${BOLD(config.alias)} ${DIM("· the software factory")}`,
       "",
+      `  ${config.alias}              open the TUI (starts the daemon if needed)`,
       `  ${config.alias} start        start the daemon in the background`,
       `  ${config.alias} stop         stop it`,
       `  ${config.alias} restart      stop, then start`,
@@ -45,8 +47,7 @@ switch (command) {
     code = logs(config, rest.includes("-f") || rest.includes("--follow"));
     break;
   case "":
-    code = await status(config);
-    console.log(DIM(`\nThe TUI comes in M3. \`${config.alias} help\` lists the commands.`));
+    code = await runTui(config);
     break;
   case "help":
   case "-h":

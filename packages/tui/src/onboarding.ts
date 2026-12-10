@@ -1,0 +1,169 @@
+// Onboarding (plan "TUI → Onboarding"): repo → ClickUp folder → status steps → worktree → models → commands →
+// summary. Each step is a popup; esc goes back a step (and, on the first, asks whether to stop).
+import {
+  type DaemonClient,
+  defaultSettings,
+  expandPath,
+  looksLikeGitUrl,
+  type Project,
+  type Settings,
+  type SetupRepo,
+  type SetupStatuses,
+  STEPS,
+} from "@factory/core";
+import { dimSeg, type Modals, plain, type Seg, theme } from "@factory/tui-kit";
+import { basename } from "node:path";
+import { basicsFields, browseFolder, form, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
+
+type Step = () => Promise<boolean>;
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string; existing: Project[] }): Promise<Project | null> {
+  const draft: Settings = defaultSettings();
+  let repo: SetupRepo | null = null;
+  let repoUrl: string | null = null;
+  let name = "";
+  let statuses: SetupStatuses | null = null;
+  const fail = (title: string, err: unknown) => m.message(title, [[{ text: plain(errText(err)), fg: theme.failure }]]);
+
+  const inspect = async (path: string): Promise<SetupRepo | null> => {
+    try {
+      return await m.busy("Repo", "Checking the repo…", client.post<SetupRepo>("/setup/repo/inspect", { path }));
+    } catch (err) {
+      await fail("Repo", err);
+      return null;
+    }
+  };
+
+  // 1. The repo: ".", another path, or a git URL to clone.
+  const pickRepo: Step = async () => {
+    for (;;) {
+      const choice = await m.pick(
+        "Which repo should factory work on?",
+        [
+          { label: ".", hint: o.cwd, value: "." },
+          { label: "Another folder or a git URL…", value: "other" },
+        ],
+        { note: [[dimSeg("A folder with a git checkout, or paste a git URL to clone it.")]], cancel: "quit" },
+      );
+      if (choice === null) return false;
+      let input = ".";
+      if (choice === "other") {
+        const typed = await m.text("Repo folder or git URL", { placeholder: "~/dev/my-app or git@github.com:org/app.git" });
+        if (!typed) continue;
+        input = typed;
+      }
+      let path: string;
+      if (looksLikeGitUrl(input)) {
+        const parent = await m.text("Clone it into which folder?", { initial: o.cwd, note: [[dimSeg(`git clone ${plain(input)} <folder>/<name>`)]] });
+        if (!parent) continue;
+        try {
+          const cloned = await m.busy(
+            "Repo",
+            `Cloning ${input}…`,
+            client.post<{ path: string }>("/setup/repo/clone", { url: input, parent: expandPath(parent, o.cwd) }, 30 * 60_000),
+          );
+          path = cloned.path;
+          repoUrl = input;
+        } catch (err) {
+          await fail("Clone", err);
+          continue;
+        }
+      } else path = expandPath(input, o.cwd);
+      const info = await inspect(path);
+      if (!info) continue;
+      repo = info;
+      repoUrl ??= info.remoteUrl;
+      draft.git.baseBranch = info.baseBranch ?? "";
+      draft.agent.testCommand = info.testCommand ?? "";
+      const taken = new Set(o.existing.map((p) => p.name));
+      const named = await m.text("Project name", {
+        initial: name || basename(info.root),
+        note: [[dimSeg(`Repo: ${plain(info.root)}`)], [dimSeg(`Base branch: ${info.baseBranch ?? "unknown"} · remote: ${plain(info.remoteUrl ?? "none")}`)]],
+        validate: (s) => (!s ? "A name is needed." : taken.has(s) ? `A project named “${s}” exists.` : null),
+      });
+      if (!named) continue;
+      name = named;
+      return true;
+    }
+  };
+
+  // 2. The ClickUp folder, then its statuses.
+  const pickFolder: Step = async () => {
+    const picked = await browseFolder(m, client);
+    if (!picked) return false;
+    draft.clickup.teamId = picked.teamId;
+    draft.clickup.folderId = picked.folder.id;
+    draft.clickup.folderName = picked.folder.name;
+    draft.clickup.listIds = [];
+    statuses = await loadStatuses(m, client, picked.folder.id, []);
+    if (!statuses) return false;
+    for (const step of STEPS) draft.statuses[step] = statuses.guess[step] ?? null;
+    return true;
+  };
+
+  // 3. Status steps.
+  const pickStatuses: Step = async () => {
+    const s = statusFields(m, draft, statuses!);
+    return form(m, `Statuses · ${draft.clickup.folderName}`, s.fields, { note: s.note, check: s.check });
+  };
+
+  // 4. Worktree.
+  const worktree: Step = () =>
+    form(m, "Worktree for each work", worktreeFields(m, draft, client, () => repo!.root), {
+      note: () => [[dimSeg("Each work gets its own checkout. Try it to time one against the 30 s target.")]],
+    });
+
+  // 5. Models.
+  const models: Step = () =>
+    form(m, "Model per job", modelFields(m, draft), { note: () => [[dimSeg("default uses Claude Code's own default model.")]] });
+
+  // 6. Commands and basics.
+  const basics: Step = () =>
+    form(m, "Commands", basicsFields(m, draft), {
+      check: () => (draft.agent.testCommand ? null : "Set the test command: Testing runs it as the gate."),
+    });
+
+  // 7. Summary.
+  let created: Project | null = null;
+  const summary: Step = async () => {
+    const s = draft;
+    const row = (k: string, v: string): Seg[] => [dimSeg(k.padEnd(19)), { text: plain(v) }];
+    const body: Seg[][] = [
+      row("Project", name),
+      row("Repo", repo!.root),
+      row("Base branch", s.git.baseBranch || "—"),
+      row("ClickUp folder", s.clickup.folderName),
+      ...STEPS.map((st) => row(`  ${st}`, s.statuses[st] ?? "—")),
+      row("Worktrees", s.worktree.enabled ? `on · setup: ${s.worktree.setup || "none"}` : "off"),
+      row("Test command", s.agent.testCommand),
+      row("Sync", `every ${s.sync.intervalMinutes} min`),
+    ];
+    const picked = await m.pick("Ready to add the project", [
+      { label: "Save and start syncing", value: true, default: true },
+      { label: "Back", value: false },
+    ], { note: body });
+    if (!picked) return false;
+    try {
+      created = await m.busy(
+        "Project",
+        "Saving…",
+        client.post<Project>("/projects", { name, repoPath: repo!.root, repoUrl, settings: s }),
+      );
+      return true;
+    } catch (err) {
+      await fail("Project", err);
+      return false;
+    }
+  };
+
+  const steps: Step[] = [pickRepo, pickFolder, pickStatuses, worktree, models, basics, summary];
+  let i = 0;
+  while (i < steps.length) {
+    if (await steps[i]!()) i++;
+    else if (i > 0) i--;
+    else if (await m.confirm("Stop onboarding?", [[{ text: "Nothing is saved yet." }]], "Stop", "Keep going")) return null;
+  }
+  return created;
+}

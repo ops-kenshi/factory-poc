@@ -1,0 +1,274 @@
+// The settings editors, shared by onboarding and the settings page: each section is a popup pick list of fields
+// (label, current value dim on the right); enter edits one, "Continue" (or "Save") ends the section.
+import {
+  AGENT_JOBS,
+  type DaemonClient,
+  EFFORTS,
+  MODELS,
+  type Settings,
+  type SetupFolder,
+  type SetupNode,
+  type SetupStatuses,
+  STEPS,
+  type Step,
+  WORKTREE_TARGET_MS,
+  type WorktreeTry,
+} from "@factory/core";
+import { dimSeg, type Modals, type PickItem, plain, type Seg, theme } from "@factory/tui-kit";
+
+export type Field = { label: string; value: () => string; edit: () => Promise<void> };
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+// A list of fields. Resolves true on "Continue" (once `check` passes), false on esc.
+export async function form(
+  m: Modals,
+  title: string,
+  fields: Field[],
+  o: { note?: () => Seg[][]; done?: string; check?: () => string | null } = {},
+): Promise<boolean> {
+  let at = 0;
+  for (;;) {
+    const items: PickItem<number>[] = fields.map((f, i) => ({ label: f.label, hint: f.value() || "—", value: i }));
+    items.push({ label: o.done ?? "Continue", value: -1 });
+    const picked = await m.pick(title, items, { note: o.note?.(), start: at });
+    if (picked === null) return false;
+    if (picked === -1) {
+      const problem = o.check?.();
+      if (!problem) return true;
+      await m.message(title, [[{ text: plain(problem), fg: theme.waiting }]], "ask");
+      at = fields.length;
+      continue;
+    }
+    at = picked;
+    await fields[picked]!.edit();
+  }
+}
+
+export const textField = (
+  m: Modals,
+  label: string,
+  get: () => string,
+  set: (v: string) => void,
+  o: { note?: Seg[][]; placeholder?: string; validate?: (s: string) => string | null } = {},
+): Field => ({
+  label,
+  value: get,
+  edit: async () => {
+    const v = await m.text(label, { initial: get(), ...o });
+    if (v !== null) set(v);
+  },
+});
+
+// A list of strings, edited as one comma-separated line.
+export const listField = (m: Modals, label: string, get: () => string[], set: (v: string[]) => void, note?: Seg[][]): Field => ({
+  label,
+  value: () => get().join(", "),
+  edit: async () => {
+    const v = await m.text(label, { initial: get().join(", "), note: note ?? [[dimSeg("Separate entries with commas.")]] });
+    if (v !== null) set(v.split(",").map((s) => s.trim()).filter(Boolean));
+  },
+});
+
+export const toggleField = (label: string, get: () => boolean, set: (v: boolean) => void): Field => ({
+  label,
+  value: () => (get() ? "on" : "off"),
+  edit: async () => set(!get()),
+});
+
+export async function choose<T extends string>(m: Modals, title: string, options: readonly T[], current: T): Promise<T | null> {
+  return m.pick(
+    title,
+    options.map((o) => ({ label: o, value: o, current: o === current })),
+  );
+}
+
+// ---------- ClickUp ----------
+
+// Workspace → space → folder. A step with one choice is skipped. Resolves null on esc at the first step.
+export async function browseFolder(m: Modals, client: DaemonClient): Promise<{ teamId: string; folder: SetupFolder } | null> {
+  const load = async <T>(text: string, path: string): Promise<T | null> => {
+    try {
+      return await m.busy("ClickUp", text, client.get<T>(path));
+    } catch (err) {
+      await m.message("ClickUp", [[{ text: plain(errText(err)), fg: theme.failure }]]);
+      return null;
+    }
+  };
+  const one = async <T extends SetupNode>(title: string, nodes: T[], hint?: (n: T) => string): Promise<T | null> => {
+    if (nodes.length === 1) return nodes[0]!;
+    if (!nodes.length) {
+      await m.message(title, [[{ text: "There's nothing here.", fg: theme.waiting }]]);
+      return null;
+    }
+    return m.pick(title, nodes.map((n) => ({ label: n.name, hint: hint?.(n), value: n })));
+  };
+  for (;;) {
+    const teams = await load<SetupNode[]>("Loading workspaces…", "/setup/clickup/teams");
+    if (!teams) return null;
+    const team = await one("ClickUp workspace", teams);
+    if (!team) return null;
+    const spaces = await load<SetupNode[]>("Loading spaces…", `/setup/clickup/teams/${team.id}/spaces`);
+    if (!spaces) return null;
+    const space = await one("Space", spaces);
+    if (!space) {
+      if (teams.length > 1) continue;
+      return null;
+    }
+    const folders = await load<SetupFolder[]>("Loading folders…", `/setup/clickup/spaces/${space.id}/folders`);
+    if (!folders) return null;
+    const folder = await one("Folder", folders, (f) => `${f.lists.length} list${f.lists.length === 1 ? "" : "s"}`);
+    if (folder) return { teamId: team.id, folder };
+    if (spaces.length === 1 && teams.length === 1) return null;
+  }
+}
+
+export async function loadStatuses(m: Modals, client: DaemonClient, folderId: string, listIds: string[]): Promise<SetupStatuses | null> {
+  const q = listIds.length ? `?lists=${listIds.join(",")}` : "";
+  try {
+    return await m.busy("ClickUp", "Reading the folder's statuses…", client.get<SetupStatuses>(`/setup/clickup/folders/${folderId}/statuses${q}`));
+  } catch (err) {
+    await m.message("ClickUp", [[{ text: plain(errText(err)), fg: theme.failure }]]);
+    return null;
+  }
+}
+
+// "(none)" in a status list (esc resolves null, so it can't be null too).
+const NONE = "\u0000none";
+
+// The four steps, each mapped to one of the folder's statuses. The guess is marked ❯; you confirm or change each.
+export function statusFields(m: Modals, draft: Settings, s: SetupStatuses): { fields: Field[]; check: () => string | null; note: () => Seg[][] } {
+  const total = s.lists.length;
+  const fields = STEPS.map(
+    (step): Field => ({
+      label: step,
+      value: () => draft.statuses[step] ?? "",
+      edit: async () => {
+        const items: PickItem<string>[] = s.statuses.map((st) => ({
+          label: st.status,
+          hint: st.lists.length < total ? `in ${st.lists.length} of ${total} lists` : st.type === "closed" ? "closed" : undefined,
+          value: st.status,
+          current: draft.statuses[step] === st.status,
+          default: s.guess[step] === st.status,
+        }));
+        items.push({ label: "(none)", value: NONE, current: draft.statuses[step] === null });
+        const picked = await m.pick(`Status for “${step}”`, items, { cancel: "keep" });
+        if (picked !== null) draft.statuses[step] = picked === NONE ? null : picked;
+      },
+    }),
+  );
+  const check = () => {
+    const required: Step[] = ["ready for ai", "ai working", "ready for human"];
+    const missing = required.filter((st) => !draft.statuses[st]);
+    if (missing.length) return `Pick a status for ${missing.join(", ")}.`;
+    const used = STEPS.map((st) => draft.statuses[st]).filter((v): v is string => !!v);
+    const dup = used.find((v, i) => used.indexOf(v) !== i);
+    return dup ? `“${dup}” is used for two steps. Each step needs its own status.` : null;
+  };
+  const note = (): Seg[][] => {
+    const lines: Seg[][] = [[dimSeg("A first guess is filled in (❯ in each list). Check every row.")]];
+    const partial = STEPS.map((st) => draft.statuses[st]).filter(
+      (v) => v && (s.statuses.find((x) => x.status === v)?.lists.length ?? total) < total,
+    );
+    if (partial.length) lines.push([{ text: `Not in every list: ${partial.join(", ")}. Moving a card there can fail.`, fg: theme.waiting }]);
+    return lines;
+  };
+  return { fields, check, note };
+}
+
+// ---------- worktree ----------
+
+const secs = (ms: number) => `${(ms / 1000).toFixed(1)}s`;
+
+export function tryColor(t: WorktreeTry) {
+  if (!t.ok || t.ms > 2 * WORKTREE_TARGET_MS) return theme.failure;
+  return t.ms > WORKTREE_TARGET_MS ? theme.waiting : theme.focus;
+}
+
+export const tryLabel = (t: WorktreeTry) => (t.ok ? `${secs(t.ms)} / ${secs(WORKTREE_TARGET_MS)}` : "failed");
+
+export function worktreeFields(m: Modals, draft: Settings, client: DaemonClient, repoPath: () => string): Field[] {
+  const w = draft.worktree;
+  let last: WorktreeTry | null = null;
+  return [
+    toggleField("Use worktrees", () => w.enabled, (v) => (w.enabled = v)),
+    textField(m, "Folder", () => w.dir, (v) => (w.dir = v), { placeholder: "<repo>/.worktrees", note: [[dimSeg("Relative to the repo. Empty: .worktrees")]] }),
+    listField(m, "Files to copy", () => w.copy, (v) => (w.copy = v), [
+      [dimSeg("Globs from the repo root, copied into each new worktree (files git doesn't have, like .env).")],
+      [dimSeg("Separate entries with commas.")],
+    ]),
+    textField(m, "Setup command", () => w.setup, (v) => (w.setup = v), {
+      placeholder: "e.g. bun install",
+      note: [[dimSeg("Runs in each new worktree. $FACTORY_WORKTREE, $FACTORY_MAIN and $FACTORY_BRANCH are set.")]],
+    }),
+    textField(m, "Teardown command", () => w.teardown, (v) => (w.teardown = v), { placeholder: "e.g. docker compose down" }),
+    {
+      label: "Try it",
+      value: () => (last ? tryLabel(last) : "creates a throwaway worktree and times it"),
+      edit: async () => {
+        try {
+          last = await m.busy(
+            "Worktree",
+            "Creating a throwaway worktree…",
+            client.post<WorktreeTry>("/setup/worktree/try", { repoPath: repoPath(), base: draft.git.baseBranch || undefined, worktree: w }, 15 * 60_000),
+          );
+        } catch (err) {
+          await m.message("Worktree", [[{ text: plain(errText(err)), fg: theme.failure }]]);
+          return;
+        }
+        const body: Seg[][] = [[{ text: tryLabel(last), fg: tryColor(last), bold: true }, dimSeg("  to a ready worktree")], []];
+        for (const s of last.steps) {
+          body.push([{ text: s.ok ? "✓ " : "✗ ", fg: s.ok ? theme.focus : theme.failure }, { text: s.name.padEnd(22) }, dimSeg(secs(s.ms))]);
+        }
+        const failed = last.steps.find((s) => !s.ok);
+        if (failed?.output) {
+          body.push([]);
+          for (const line of failed.output.split("\n").slice(-5)) body.push([dimSeg(plain(line))]);
+        }
+        if (last.ok && last.ms > WORKTREE_TARGET_MS) body.push([], [{ text: "Over the 30 s target: the setup command is the usual cause.", fg: theme.waiting }]);
+        await m.message("Worktree", body, last.ok ? "ok" : "ask");
+      },
+    },
+  ];
+}
+
+// ---------- models ----------
+
+export const modelFields = (m: Modals, draft: Settings): Field[] =>
+  AGENT_JOBS.map((job) => ({
+    label: job,
+    value: () => `${draft.models[job].model} · ${draft.models[job].effort}`,
+    edit: async () => {
+      const model = await choose(m, `Model for ${job}`, MODELS, draft.models[job].model);
+      if (!model) return;
+      const effort = await choose(m, `Effort for ${job}`, EFFORTS, draft.models[job].effort);
+      if (!effort) return;
+      draft.models[job] = { model, effort };
+    },
+  }));
+
+// ---------- commands and basics ----------
+
+export function basicsFields(m: Modals, draft: Settings): Field[] {
+  return [
+    textField(m, "Base branch", () => draft.git.baseBranch, (v) => (draft.git.baseBranch = v), { note: [[dimSeg("Works branch from origin/<base>; PRs target it.")]] }),
+    textField(m, "Test command", () => draft.agent.testCommand, (v) => (draft.agent.testCommand = v), {
+      note: [[dimSeg("Testing runs this itself as the gate; it must exit 0.")]],
+    }),
+    listField(m, "Extra Bash rules", () => draft.agent.allowBash, (v) => (draft.agent.allowBash = v), [
+      [dimSeg("Permission rules for agent runs, e.g. Bash(just lint *). Separate with commas.")],
+    ]),
+    textField(m, "Commit template", () => draft.agent.commitTemplate, (v) => (draft.agent.commitTemplate = v), {
+      note: [[dimSeg("{key} is the card's code, {subject} the commit subject.")]],
+      validate: (s) => (s.includes("{subject}") ? null : "It needs {subject}."),
+    }),
+    textField(
+      m,
+      "Sync every (minutes)",
+      () => String(draft.sync.intervalMinutes),
+      (v) => (draft.sync.intervalMinutes = Number(v)),
+      { validate: (s) => (Number(s) > 0 ? null : "A number of minutes above 0.") },
+    ),
+    toggleField("Draft PRs", () => draft.delivery.draftPr, (v) => (draft.delivery.draftPr = v)),
+  ];
+}

@@ -3,13 +3,18 @@
 import { type OptimizedBuffer, RGBA, StyledText, TextAttributes, type TextChunk } from "@opentui/core";
 import { theme } from "./theme.ts";
 
-export type Seg = { text: string; fg?: RGBA; bg?: RGBA; bold?: boolean; dim?: boolean };
+export type Seg = { text: string; fg?: RGBA; bg?: RGBA; bold?: boolean; dim?: boolean; italic?: boolean; underline?: boolean; strike?: boolean };
 
 export const seg = (text: string, style: Omit<Seg, "text"> = {}): Seg => ({ text, ...style });
 export const dimSeg = (text: string): Seg => ({ text, fg: theme.dim });
 export const boldSeg = (text: string, fg?: RGBA): Seg => ({ text, fg, bold: true });
 
-export const attrs = (s: Seg) => (s.bold ? TextAttributes.BOLD : 0) | (s.dim ? TextAttributes.DIM : 0);
+export const attrs = (s: Seg) =>
+  (s.bold ? TextAttributes.BOLD : 0) |
+  (s.dim ? TextAttributes.DIM : 0) |
+  (s.italic ? TextAttributes.ITALIC : 0) |
+  (s.underline ? TextAttributes.UNDERLINE : 0) |
+  (s.strike ? TextAttributes.STRIKETHROUGH : 0);
 
 /** Untrusted text (machine output, Claude's text, titles from a client) goes in as plain text: control
  * characters and escape sequences are shown as `�`, never interpreted. */

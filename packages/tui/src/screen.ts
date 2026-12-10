@@ -14,6 +14,7 @@ import {
   type Artifact,
   type Card,
   type CardComment,
+  type CommentLine,
   type DaemonClient,
   type FactoryEvent,
   type Job,
@@ -75,14 +76,29 @@ const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
 const JOB_TABS_DETAIL = ["Overview", "Log"];
 // A Claude job's: also what it was given.
 const CLAUDE_JOB_TABS_DETAIL = ["Overview", "Log", "Prompt"];
-// A comment factory wrote starts with this (stages.ts needsInfoComment).
-const FACTORY_MARK = "[factory]";
-// One line of a comment factory wrote: its mark in its own colour, what it asks of you bold.
-function factoryLine(l: string): Seg[] {
-  if (l.startsWith(FACTORY_MARK)) return [{ text: FACTORY_MARK, fg: theme.cyan, bold: true }, { text: l.slice(FACTORY_MARK.length) }];
-  const ask = "Add it to the card";
-  if (l.startsWith(ask)) return [{ text: ask, bold: true }, { text: l.slice(ask.length) }];
-  return [{ text: l }];
+// A comment's rich text as ClickUp has it, line by line (its bold, italic, code, links, lists, headers, quotes).
+function commentRows(lines: CommentLine[]): Seg[][] {
+  let n = 0;
+  return lines.map((l) => {
+    n = l.list === "ordered" ? n + 1 : 0;
+    const lead: Seg[] = [];
+    if (l.list) {
+      const mark = l.list === "ordered" ? `${n}.` : l.list === "checked" ? "☑" : l.list === "unchecked" ? "☐" : "•";
+      lead.push({ text: `${"  ".repeat(l.indent ?? 0)}${mark} `, fg: theme.dim });
+    }
+    if (l.quote) lead.push({ text: "│ ", fg: theme.dim });
+    const spans = l.spans.map(
+      (s): Seg => ({
+        text: plain(s.text),
+        bold: s.bold || !!l.header || undefined,
+        italic: s.italic || undefined,
+        strike: s.strike || undefined,
+        underline: s.link ? true : undefined,
+        fg: s.code || l.code ? theme.dim : undefined,
+      }),
+    );
+    return [...lead, ...spans];
+  });
 }
 
 // Marks a row the detail panel draws a separator on (Panel.textRules).
@@ -617,8 +633,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         const name = plain(c.author);
         const gap = Math.max(2, w - Bun.stringWidth(name) - Bun.stringWidth(when));
         rows.push([{ text: name, bold: true }, { text: " ".repeat(gap) }, dimSeg(when)]);
-        const own = c.text.startsWith(FACTORY_MARK);
-        for (const l of plain(c.text).trim().split("\n")) rows.push(...wrapSegs(own ? factoryLine(l) : [{ text: l }], w));
+        const body = c.lines.length ? commentRows(c.lines) : plain(c.text).trim().split("\n").map((l) => (l ? [{ text: l }] : []));
+        for (const l of body) rows.push(...(l.length ? wrapSegs(l, w) : [[]]));
         // Its pictures, as cards shows them: the name, then the picture centred, at its own size within the room
         // there is (no taller than the panel less the comment's name line and this one).
         c.images.forEach((m, n) => {

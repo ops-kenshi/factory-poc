@@ -72,3 +72,59 @@ export interface SyncResult {
   changed: number;
   cursorMs: number | null;
 }
+
+// ---------- onboarding (/setup/*) ----------
+
+export interface SetupNode {
+  id: string;
+  name: string;
+}
+
+export interface SetupFolder extends SetupNode {
+  lists: SetupNode[];
+}
+
+export interface SetupStatus {
+  status: string;
+  type?: string;
+  color?: string;
+  // The ids of the folder's lists that have this status.
+  lists: string[];
+}
+
+export interface SetupStatuses {
+  // Board order.
+  statuses: SetupStatus[];
+  lists: SetupNode[];
+  // Some lists lack some statuses.
+  mismatched: boolean;
+  // A first guess per step, for you to check.
+  guess: Record<string, string | null>;
+}
+
+export interface SetupRepo {
+  path: string;
+  root: string;
+  remoteUrl: string | null;
+  baseBranch: string | null;
+  branch: string | null;
+  testCommand: string | null;
+}
+
+export interface SetupStep {
+  name: string;
+  ok: boolean;
+  ms: number;
+  output: string;
+}
+
+export interface WorktreeTry {
+  ok: boolean;
+  // Time to a ready worktree (add + copy + setup).
+  ms: number;
+  steps: SetupStep[];
+  error?: string;
+}
+
+// The target for a ready worktree.
+export const WORKTREE_TARGET_MS = 30_000;

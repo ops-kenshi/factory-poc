@@ -38,6 +38,8 @@ export const settingsSchema = z.strictObject({
     .object({
       teamId: z.string().default(""),
       folderId: z.string().default(""),
+      // Shown in settings; the id is what counts.
+      folderName: z.string().default(""),
       // Overrides the folder's lists when set (e.g. for nested folders).
       listIds: z.array(z.string()).default([]),
     })

@@ -1,7 +1,8 @@
-// Domain types, settings schema, status steps, machine config, daemon API types and client.
+// Domain types, settings schema, status steps, machine config, daemon API types and client, repo input.
 export * from "./api.ts";
 export * from "./client.ts";
 export * from "./config.ts";
 export * from "./emitter.ts";
+export * from "./repo-input.ts";
 export * from "./settings.ts";
 export * from "./statuses.ts";

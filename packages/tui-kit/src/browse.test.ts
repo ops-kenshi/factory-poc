@@ -197,3 +197,38 @@ test("pickMany toggles rows with space, starts from what's chosen, and esc keeps
   expect(await again).toBeNull();
   t.renderer.destroy();
 });
+
+test("pick's detail box follows the cursor under the list; with filter off, / does nothing", async () => {
+  const t = await createTestRenderer({ width: 100, height: 30 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  const frame = async () => {
+    await Bun.sleep(20);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
+  const items = [
+    { label: "Folder", value: "f" },
+    { label: "Statuses", value: "s" },
+  ];
+  const r = m.pick("Settings", items, { filter: false, detail: (i) => ({ title: `${i.label} box`, rows: [[{ text: `about ${i.value}` }]] }) });
+  let f = await frame();
+  const lines = f.split("\n");
+  const list = lines.findIndex((l) => l.includes("Settings"));
+  const box = lines.findIndex((l) => l.includes("Folder box"));
+  expect(box).toBeGreaterThan(list);
+  expect(f).toContain("about f");
+  expect(f).not.toContain("/ filter");
+  t.mockInput.pressKey("/");
+  t.mockInput.pressKey("j");
+  f = await frame();
+  expect(f).toContain("Statuses box");
+  expect(f).toContain("about s");
+  t.mockInput.pressEnter();
+  expect(await r).toBe("s");
+  // Closed with the list: no box left on the screen.
+  expect(await frame()).not.toContain("Statuses box");
+  t.renderer.destroy();
+});

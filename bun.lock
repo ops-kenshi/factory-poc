@@ -107,6 +107,20 @@
         "typescript": "^5",
       },
     },
+    "packages/preflight": {
+      "name": "@factory/preflight",
+      "version": "0.1.0",
+      "dependencies": {
+        "@factory/clickup": "workspace:*",
+        "@factory/daemon": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+      },
+      "peerDependencies": {
+        "typescript": "^5",
+      },
+    },
     "packages/tui": {
       "name": "@factory/tui",
       "version": "0.1.0",
@@ -204,6 +218,8 @@
     "@factory/db": ["@factory/db@workspace:packages/db"],
 
     "@factory/git": ["@factory/git@workspace:packages/git"],
+
+    "@factory/preflight": ["@factory/preflight@workspace:packages/preflight"],
 
     "@factory/tui": ["@factory/tui@workspace:packages/tui"],
 

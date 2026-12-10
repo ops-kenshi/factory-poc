@@ -284,3 +284,17 @@ test("the needs-info tag and comment don't get the card grouped again on the nex
   await settle();
   expect(started).toHaveLength(2);
 });
+
+test("a run's prompt and system prompt are served as Claude was given them; none for files that aren't there", async () => {
+  await project();
+  const spec = started[0]!;
+  const runId = spec.dir.split("/").at(-1)!;
+  expect(await read(api(`/runs/${runId}/prompt`))).toEqual({ prompt: null, system: null });
+  // As the launcher writes them.
+  writeFileSync(join(spec.dir, "prompt.md"), spec.prompt);
+  writeFileSync(join(spec.dir, "system.md"), spec.systemPrompt);
+  const got = await read<{ prompt: string; system: string }>(api(`/runs/${runId}/prompt`));
+  expect(got.prompt).toContain('<card id="a">');
+  expect(got.system).toBe(spec.systemPrompt);
+  expect((await api("/runs/nope/prompt")).status).toBe(404);
+});

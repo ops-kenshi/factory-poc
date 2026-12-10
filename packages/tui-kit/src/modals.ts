@@ -88,7 +88,8 @@ export class Modals {
   }
 
   private paint(title: string, body: Seg[][], keyLine: Seg[]): void {
-    this.popup.set(title, body, keyLine, ROWS + 4);
+    // As tall as the screen allows (lists scroll within ROWS themselves).
+    this.popup.set(title, body, keyLine, Math.max(4, this.renderer.height - 4));
     const n = this.popup.node;
     n.left = Math.max(0, Math.floor((this.renderer.width - this.width) / 2));
     n.top = Math.max(0, Math.floor((this.renderer.height - n.height) / 3));

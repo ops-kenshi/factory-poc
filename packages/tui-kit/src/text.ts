@@ -44,6 +44,54 @@ export function drawSegs(buf: OptimizedBuffer, segs: Seg[], x: number, y: number
 }
 
 /** Cuts text to `n` cells, ending in `…` when anything was cut. */
+// Word-wraps one line of segments to rows of at most `width` columns, keeping each segment's style. A word longer
+// than a row is split. Spaces at a break are dropped; the line's own leading indent is kept.
+export function wrapSegs(line: Seg[], width: number): Seg[][] {
+  const rows: Seg[][] = [[]];
+  let used = 0;
+  const put = (s: Seg, text: string) => {
+    rows.at(-1)!.push({ ...s, text });
+    used += Bun.stringWidth(text);
+  };
+  const newRow = () => {
+    rows.push([]);
+    used = 0;
+  };
+  for (const s of line) {
+    for (const part of s.text.split(/(\s+)/)) {
+      if (!part) continue;
+      const w = Bun.stringWidth(part);
+      if (/^\s+$/.test(part)) {
+        if (rows.length > 1 && used === 0) continue;
+        if (used + w > width) newRow();
+        else put(s, part);
+        continue;
+      }
+      // A word that fits on a row of its own starts one; a longer one is split from where it is.
+      if (used > 0 && used + w > width && w <= width) newRow();
+      let rest = part;
+      while (Bun.stringWidth(rest) > width - used) {
+        let head = "";
+        for (const ch of rest) {
+          if (Bun.stringWidth(head + ch) > width - used) break;
+          head += ch;
+        }
+        if (!head) {
+          newRow();
+          continue;
+        }
+        put(s, head);
+        rest = rest.slice(head.length);
+        newRow();
+      }
+      if (rest) put(s, rest);
+    }
+  }
+  // A space that fit before a word that didn't is left at a row's end: drop it.
+  for (const row of rows) while (row.length > 1 && /^\s+$/.test(row.at(-1)!.text)) row.pop();
+  return rows;
+}
+
 export function cut(text: string, n: number): string {
   if (n <= 0) return "";
   if (Bun.stringWidth(text) <= n) return text;

@@ -1,7 +1,8 @@
 // The main screen (plan "TUI → Main screen"), in the look of docs/tui-theme.md:
 //
-//   [1] Works            │ [0] Card            Overview
-//   [2] Cards  Ready · All│  pill · title · meta
+//   [1] Project          │ [0] Card            Overview
+//   [2] Works            │  pill · title · meta
+//   [3] Cards            │
 //                        │  ├────────────┤
 //                        │  details
 //   keys                                  [ project · synced 2m ago ]
@@ -23,6 +24,7 @@ import {
   type Step,
   type SyncResult,
   type SyncState,
+  intakeStatuses,
   type Work,
   type WorkStatus,
 } from "@factory/core";
@@ -42,13 +44,15 @@ import {
   shortDuration,
   styled,
   theme,
+  tildify,
   timeCell,
 } from "@factory/tui-kit";
 import { BoxRenderable, type CliRenderer, type KeyEvent, TextRenderable } from "@opentui/core";
+import { homedir } from "node:os";
 import { onboard } from "./onboarding.ts";
 import { editSettings } from "./settings-page.ts";
 
-type Focus = "works" | "cards" | "detail";
+type Focus = "project" | "works" | "cards" | "detail";
 type JobView = Job & { runs: Run[] };
 type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
 const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
@@ -137,14 +141,19 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
   const left = new BoxRenderable(renderer, { flexDirection: "column", width: "42%", minWidth: 34, maxWidth: 72 });
-  const worksP = new Panel(renderer, { name: "Works", key: "1", tabs: WORK_TABS.map((t) => t.name), box: { flexGrow: 1 } });
+  // Like lazygit's Status panel: one row, the project you're on; enter switches.
+  const projectP = new Panel(renderer, { name: "Project", key: "1", box: { height: 3, flexShrink: 0 } });
+  const projectLine = new TextRenderable(renderer, { content: "", paddingX: 1, wrapMode: "none" });
+  projectP.add(projectLine);
+  const worksP = new Panel(renderer, { name: "Works", key: "2", tabs: WORK_TABS.map((t) => t.name), box: { flexGrow: 1 } });
   const works = new RowList(renderer);
   worksP.add(works.node);
   worksP.scrollsWith(works);
-  const cardsP = new Panel(renderer, { name: "Cards", key: "2", tabs: ["Unassigned", "Needs you", "All"], box: { flexGrow: 3 } });
+  const cardsP = new Panel(renderer, { name: "Cards", key: "3", tabs: ["Unassigned", "Needs you", "All"], box: { flexGrow: 3 } });
   const cards = new RowList(renderer);
   cardsP.add(cards.node);
   cardsP.scrollsWith(cards);
+  left.add(projectP.node);
   left.add(worksP.node);
   left.add(cardsP.node);
 
@@ -186,10 +195,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   let lastLeft: Exclude<Focus, "detail"> = "cards";
   const follow = new AbortController();
 
+  // The statuses grouping takes cards from: the triage ones and "ready for ai".
+  const intake = () => (settings ? intakeStatuses(settings) : []);
   const shownCards = () => {
-    const ready = settings?.statuses["ready for ai"]?.toLowerCase();
+    const from = intake().map((s) => s.toLowerCase());
     const list = allCards.filter((c) => !c.goneAt);
-    if (cardsP.tab === 0) return list.filter((c) => c.status.toLowerCase() === ready && c.workNumber === null && c.triage !== "needs_human");
+    if (cardsP.tab === 0) return list.filter((c) => from.includes(c.status.toLowerCase()) && c.workNumber === null && c.triage !== "needs_human");
     if (cardsP.tab === 1) return list.filter((c) => c.triage === "needs_human");
     return list;
   };
@@ -203,7 +214,9 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     cards.empty = !project
       ? "No project yet."
       : cardsP.tab === 0
-        ? `No cards in “${settings?.statuses["ready for ai"] ?? "ready for ai"}” waiting for a work.`
+        ? intake().length
+          ? `No cards in ${intake().map((s) => `“${s}”`).join(", ")} waiting for a work.`
+          : "Set the “ready for ai” status in settings (,)."
         : cardsP.tab === 1
           ? "Nothing waits on you."
           : sync?.lastFinishedAt
@@ -353,9 +366,22 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     );
   };
 
+  const renderProject = () => {
+    if (!project) {
+      projectLine.content = styled([dimSeg("No project yet")]);
+      return;
+    }
+    const folder = settings?.clickup.folderName;
+    projectLine.content = styled([{ text: plain(project.name), bold: true }, ...(folder ? [dimSeg(" → "), { text: plain(folder) }] : []), dimSeg(`  ${plain(tildify(project.repoPath, homedir()))}`)]);
+  };
+
   const renderBar = () => {
     const k: [string, string][] =
-      focus === "detail" ? [["h", "back"], ["o", "open"]] : [["j/k", "move"], ["[/]", "tab"], ["enter", "details"], ["o", "open"]];
+      focus === "detail"
+        ? [["h", "back"], ["o", "open"]]
+        : focus === "project"
+          ? [["enter", "switch project"]]
+          : [["j/k", "move"], ["[/]", "tab"], ["enter", "details"], ["o", "open"]];
     if (detailOf === "work" && works.selected) {
       const w = allWorks.find((x) => x.id === works.selected!.id);
       if (w?.status === "pending") k.push(["g", "go"]);
@@ -385,6 +411,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const setFocus = (f: Focus) => {
     focus = f;
     if (f !== "detail") lastLeft = f;
+    projectP.focused = f === "project";
     worksP.focused = f === "works";
     cardsP.focused = f === "cards";
     detailP.focused = f === "detail";
@@ -392,7 +419,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     cards.focused = f === "cards";
     worksP.node.flexGrow = f === "works" ? 3 : 1;
     cardsP.node.flexGrow = f === "works" ? 1 : 3;
-    if (f !== "detail") {
+    if (f === "works" || f === "cards") {
       detailOf = f === "works" ? "work" : "card";
       renderDetail();
     }
@@ -402,6 +429,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   // ---------- data ----------
   let reloadTimer: ReturnType<typeof setTimeout> | null = null;
   const reload = async () => {
+    renderProject();
     if (!project) {
       renderWorks();
       return renderCards();
@@ -419,6 +447,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     } catch (err) {
       note = errText(err);
     }
+    renderProject();
     renderWorks();
     renderCards();
     renderBar();
@@ -589,9 +618,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         o.onQuit();
         break;
       case "1":
-        setFocus("works");
+        setFocus("project");
         break;
       case "2":
+        setFocus("works");
+        break;
+      case "3":
         setFocus("cards");
         break;
       case "0":
@@ -608,15 +640,18 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         break;
       case "return":
       case "enter":
-        if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected)) setFocus("detail");
+        if (focus === "project") void pickProject();
+        else if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected)) setFocus("detail");
         break;
       case "j":
       case "down":
+        if (focus === "project") break;
         if (focus === "works") followWork = null;
         (focus === "works" ? works : cards).move(1);
         break;
       case "k":
       case "up":
+        if (focus === "project") break;
         if (focus === "works") followWork = null;
         (focus === "works" ? works : cards).move(-1);
         break;

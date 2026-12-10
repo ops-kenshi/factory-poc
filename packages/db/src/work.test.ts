@@ -92,3 +92,10 @@ test("factory's own updates to a card keep its triage and aren't a change; someo
   expect(db.cards.get(pid, "b")!.triage).toBeNull();
   expect(db.cards.candidates(pid, ["to do"]).map((c) => c.id)).toEqual(["b"]);
 });
+
+test("a card carries its ClickUp tags' names", () => {
+  db.cards.upsert(pid, { ...task("t", "to do", 1), tags: [{ name: "frontend" }, { name: "needs more info" }] } as ReturnType<typeof task>);
+  db.cards.upsert(pid, task("u", "to do", 1));
+  expect(db.cards.get(pid, "t")!.tags).toEqual(["frontend", "needs more info"]);
+  expect(db.cards.get(pid, "u")!.tags).toEqual([]);
+});

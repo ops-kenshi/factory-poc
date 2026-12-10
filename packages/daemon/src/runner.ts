@@ -1,0 +1,164 @@
+// The runner (plan "Daemon → Runner"): claims queued jobs into free pool slots, starts each run through its job's
+// handler and the Launcher (tmux), watches it, heartbeats its lease, and when it ends appends run.succeeded or
+// run.failed with whatever the handler made of the result. Job states are the dispatcher's to set.
+import type { NewEvent } from "@factory/core";
+import type { AgentSpec, Launcher, RunResult } from "@factory/agent";
+import { readResult } from "@factory/agent";
+import type { Db } from "@factory/db";
+import type { Job, Run } from "@factory/core";
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import type { EventLog } from "./event-log.ts";
+
+export const LEASE_MS = 60_000;
+const HEARTBEAT_MS = 15_000;
+
+export type Verdict = { ok: true; events?: NewEvent[]; summary?: Record<string, unknown> } | { ok: false; error: string };
+
+export interface JobHandler {
+  // What to run, or null when there's nothing left to do (the run succeeds at once).
+  prepare(job: Job, run: Run): Promise<AgentSpec | null>;
+  finish(job: Job, run: Run, r: { exitCode: number; result: RunResult | null; stderr: string }): Verdict;
+}
+
+const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+const stderrTail = (dir: string) => {
+  const f = join(dir, "stderr.log");
+  return existsSync(f) ? readFileSync(f, "utf8").trim().split("\n").slice(-8).join("\n") : "";
+};
+
+export function createRunner(o: {
+  db: Db;
+  log: EventLog;
+  launcher: Launcher;
+  holder: string;
+  runsDir: string;
+  handlers: Record<string, JobHandler>;
+  slots?: { agent: number; shell: number };
+}) {
+  const { db, log, launcher } = o;
+  const slots = o.slots ?? { agent: 1, shell: 2 };
+  // Runs this daemon is watching.
+  const active = new Map<string, { job: Job; run: Run; beatAt: number }>();
+
+  const emitRun = (job: Job, run: Run, kind: "run.started" | "run.succeeded" | "run.failed", payload: Record<string, unknown> = {}) =>
+    log.append({ kind, source: "runner", projectId: job.projectId, workId: job.workId, jobId: job.id, runId: run.id, payload: { type: job.type, attempt: run.attempt, ...payload } });
+
+  // Ends a run: the handler's events and the run's outcome, in one transaction.
+  const end = (job: Job, run: Run, verdict: Verdict, f: { exitCode?: number | null; result?: RunResult | null; lost?: boolean } = {}) => {
+    active.delete(run.id);
+    db.tx(() => {
+      const outcome = f.lost ? "lost" : verdict.ok ? "succeeded" : "failed";
+      db.jobs.finishRun(run.id, {
+        outcome,
+        exitCode: f.exitCode ?? null,
+        error: verdict.ok ? null : verdict.error,
+        costUsd: f.result?.costUsd ?? null,
+        tokens: f.result?.tokens ?? null,
+      });
+      if (verdict.ok) {
+        for (const e of verdict.events ?? []) log.append({ projectId: job.projectId, workId: job.workId, jobId: job.id, runId: run.id, ...e });
+        emitRun(job, run, "run.succeeded", { costUsd: f.result?.costUsd ?? null, ...verdict.summary });
+      } else emitRun(job, run, "run.failed", { error: verdict.error, lost: !!f.lost });
+    });
+  };
+
+  const start = async (job: Job, run: Run) => {
+    const handler = o.handlers[job.type];
+    if (!handler) return end(job, run, { ok: false, error: `No handler for job type ${job.type}` });
+    try {
+      const spec = await handler.prepare(job, run);
+      if (!spec) return end(job, run, { ok: true, summary: { skipped: true } });
+      const { tmuxSession } = await launcher.start(spec);
+      db.jobs.runStarted(run.id, { model: spec.claude.model, tmuxSession, sessionId: spec.claude.sessionId });
+      const started = db.jobs.getRun(run.id)!;
+      active.set(run.id, { job, run: started, beatAt: Date.now() });
+      emitRun(job, started, "run.started", { tmuxSession, model: spec.claude.model });
+    } catch (err) {
+      end(job, run, { ok: false, error: errText(err) });
+    }
+  };
+
+  const finishExited = (job: Job, run: Run, exitCode: number) => {
+    const handler = o.handlers[job.type];
+    const result = readResult(run.dir);
+    let verdict: Verdict;
+    try {
+      verdict = handler ? handler.finish(job, run, { exitCode, result, stderr: stderrTail(run.dir) }) : { ok: false, error: "no handler" };
+    } catch (err) {
+      verdict = { ok: false, error: errText(err) };
+    }
+    end(job, run, verdict, { exitCode, result });
+  };
+
+  // Looks at each watched run once.
+  const poll = () => {
+    const now = Date.now();
+    for (const a of [...active.values()]) {
+      const s = launcher.state(a.run.dir, a.run.tmuxSession);
+      if (s.state === "exited") finishExited(a.job, a.run, s.exitCode);
+      else if (s.state === "lost") end(a.job, a.run, { ok: false, error: "The run's tmux session ended without an exit code (lost)" }, { lost: true, exitCode: 137 });
+      else if (now - a.beatAt >= HEARTBEAT_MS) {
+        db.jobs.heartbeat(a.run.id, LEASE_MS, now);
+        a.beatAt = now;
+      }
+    }
+  };
+
+  // Claims and starts what fits.
+  const claim = () => {
+    for (;;) {
+      const claimed = db.tx(() => db.jobs.claim(o.holder, slots, { leaseMs: LEASE_MS, dir: (id) => join(o.runsDir, id) }));
+      if (!claimed) return;
+      void start(claimed.job, claimed.run);
+    }
+  };
+
+  // After a restart: runs this machine held are watched again, finished or marked lost.
+  const recover = () => {
+    for (const run of db.jobs.running()) {
+      const job = db.jobs.get(run.jobId);
+      const lease = db.jobs.lease(run.jobId);
+      if (!job || (lease && lease.holder !== o.holder)) continue;
+      const s = launcher.state(run.dir, run.tmuxSession);
+      if (s.state === "running") {
+        db.jobs.heartbeat(run.id, LEASE_MS);
+        active.set(run.id, { job, run, beatAt: Date.now() });
+      } else if (s.state === "exited") finishExited(job, run, s.exitCode);
+      else end(job, run, { ok: false, error: "The daemon restarted and the run was gone (lost)" }, { lost: true, exitCode: 137 });
+    }
+  };
+
+  // Leases that ran out: the run is lost unless this daemon still watches it (then it's renewed).
+  const reap = () => {
+    for (const lease of db.jobs.expiredLeases()) {
+      if (active.has(lease.runId)) {
+        db.jobs.heartbeat(lease.runId, LEASE_MS);
+        continue;
+      }
+      const job = db.jobs.get(lease.jobId);
+      const run = db.jobs.getRun(lease.runId);
+      if (!job || !run) continue;
+      if (run.tmuxSession) launcher.kill(run.tmuxSession);
+      end(job, run, { ok: false, error: "Its lease ran out (lost)" }, { lost: true, exitCode: 137 });
+      log.append({ kind: "lease.expired", source: "runner", projectId: job.projectId, jobId: job.id, runId: run.id });
+    }
+  };
+
+  return {
+    tick: () => {
+      poll();
+      claim();
+    },
+    recover,
+    reap,
+    active: () => [...active.values()].map((a) => a.run),
+    kill: (runId: string) => {
+      const a = active.get(runId);
+      if (a?.run.tmuxSession) launcher.kill(a.run.tmuxSession);
+    },
+  };
+}
+
+export type Runner = ReturnType<typeof createRunner>;

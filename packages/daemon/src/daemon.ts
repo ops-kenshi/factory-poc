@@ -1,19 +1,55 @@
-// Wires the daemon together: db, event log, project intakes and the HTTP API.
+// Wires the daemon together: db, event log, project intakes, the dispatcher, the runner, timers and the HTTP API.
+import { type Launcher, TmuxLauncher } from "@factory/agent";
 import { type ClickUp, connect, readToken } from "@factory/clickup";
 import { type MachineConfig, statePaths } from "@factory/core";
 import { openDb } from "@factory/db";
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureSecret } from "./auth.ts";
+import { createDispatcher } from "./dispatcher.ts";
 import { createEventLog } from "./event-log.ts";
 import { createProjects } from "./projects.ts";
+import { createRunner } from "./runner.ts";
+import { fireTimers } from "./scheduler.ts";
 import { createApi, listen } from "./server.ts";
 import { setupRoutes } from "./setup.ts";
+import { workCreationHandler } from "./work-creation.ts";
+import { workRoutes } from "./work-routes.ts";
+
+const TICK_MS = 1000;
+const REAP_MS = 30_000;
+
+// tmux and claude found on PATH when the daemon starts; a run fails with a clear error if one is missing.
+function defaultLauncher(): Launcher {
+  const missing = (what: string): never => {
+    throw new Error(`${what} isn't on the daemon's PATH. Run \`just preflight\`, then restart the daemon.`);
+  };
+  const claude = Bun.which("claude");
+  const tmux = Bun.which("tmux");
+  const real = claude && tmux ? new TmuxLauncher({ claude, tmux, bun: process.execPath, path: process.env.PATH ?? "" }) : null;
+  return {
+    start: (spec) => (real ? real.start(spec) : missing(claude ? "tmux" : "claude")),
+    state: (dir, session) => (real ? real.state(dir, session) : { state: "lost" }),
+    kill: (session) => real?.kill(session),
+  };
+}
+
+// This machine's stable id, made once.
+function machineId(file: string): string {
+  if (existsSync(file)) return readFileSync(file, "utf8").trim();
+  const id = crypto.randomUUID();
+  writeFileSync(file, `${id}\n`, { mode: 0o600 });
+  return id;
+}
 
 export interface DaemonDeps {
   // How to reach ClickUp. Default: read the token from config.tokenSource, held in memory only.
   clickup?: () => Promise<ClickUp>;
   // false: don't open the port; call `fetch` directly (tests).
   listen?: boolean;
+  // How agent runs start (default: claude -p in factory's tmux).
+  launcher?: Launcher;
+  // false: no timer loop; tests call `tick` themselves.
+  loop?: boolean;
 }
 
 export type DaemonConfig = Pick<MachineConfig, "home" | "port" | "tokenSource" | "syncOverlapMs">;
@@ -40,6 +76,29 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     });
 
   const projects = createProjects({ db, log, clickup, overlapMs: config.syncOverlapMs });
+  mkdirSync(p.runs, { recursive: true, mode: 0o700 });
+  const runner = createRunner({
+    db,
+    log,
+    launcher: deps.launcher ?? defaultLauncher(),
+    holder: machineId(p.machineId),
+    runsDir: p.runs,
+    handlers: { "work-creation": workCreationHandler(db) },
+  });
+  // New jobs start without waiting for the next tick.
+  const dispatcher = createDispatcher(db, log, {
+    onApplied: (_e, actions) => {
+      if (actions.some((a) => a.kind === "enqueue" || (a.kind === "jobState" && a.state === "queued"))) queueMicrotask(() => runner.tick());
+    },
+  });
+  const tick = () => {
+    try {
+      fireTimers(db, log);
+      runner.tick();
+    } catch (err) {
+      console.error(`[tick] ${err instanceof Error ? err.stack : err}`);
+    }
+  };
   const startedAt = Date.now();
   let stopping: (() => void) | null = null;
   const stopped = new Promise<void>((resolve) => (stopping = resolve));
@@ -51,7 +110,10 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     projects,
     startedAt,
     onStop: () => stop(),
-    extra: (route) => setupRoutes(route, clickup),
+    extra: (route) => {
+      setupRoutes(route, clickup);
+      workRoutes(route, { db, log });
+    },
   });
   const server = deps.listen === false ? null : listen(config.port, fetch);
 
@@ -60,15 +122,20 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     const done = stopping;
     stopping = null;
     projects.stopAll();
+    dispatcher.stop();
+    for (const t of timers) clearInterval(t);
     void server?.stop(true);
     db.close();
     done();
   }
 
   log.append({ kind: "daemon.started", source: "daemon", payload: { pid: process.pid } });
+  runner.recover();
+  dispatcher.drain();
+  const timers = deps.loop === false ? [] : [setInterval(tick, TICK_MS), setInterval(() => runner.reap(), REAP_MS)];
   projects.startAll();
 
-  return { url: server ? `http://127.0.0.1:${server.port}` : null, fetch, secret, db, stop, stopped };
+  return { url: server ? `http://127.0.0.1:${server.port}` : null, fetch, secret, db, stop, stopped, tick, dispatcher, runner };
 }
 
 export type Daemon = ReturnType<typeof startDaemon>;

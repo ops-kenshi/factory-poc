@@ -7,6 +7,10 @@ default:
 preflight *args:
     sh packages/preflight/preflight.sh {{args}}
 
+# Rename the factory command (~/.local/bin/<name>); --force allows a name another command already uses
+set-alias name *args:
+    bun packages/preflight/src/set-alias.ts "{{name}}" {{args}}
+
 # Open the TUI (starts the daemon if it isn't running)
 tui:
     bun run tui

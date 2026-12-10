@@ -35,6 +35,11 @@ export interface Card {
   syncedAt: number;
   // Set when the card is no longer in the folder (full sync, later).
   goneAt: number | null;
+  // What work creation decided about it, while the card hasn't changed since.
+  triage: "ignored" | "needs_human" | null;
+  triageNote: string | null;
+  // The number (WO-n) of the live work it's in, if any.
+  workNumber: number | null;
 }
 
 export interface SyncState {

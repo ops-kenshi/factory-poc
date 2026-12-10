@@ -6,3 +6,4 @@ export * from "./emitter.ts";
 export * from "./repo-input.ts";
 export * from "./settings.ts";
 export * from "./statuses.ts";
+export * from "./works.ts";

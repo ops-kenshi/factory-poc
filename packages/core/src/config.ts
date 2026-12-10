@@ -47,6 +47,10 @@ export const statePaths = (home: string) => ({
   log: join(home, "daemon.log"),
   // The bearer secret clients send. Local only, mode 0600.
   auth: join(home, "daemon.token"),
+  // This machine's stable id: who holds a job's lease, so a restarted daemon takes back its own runs.
+  machineId: join(home, "machine-id"),
+  // One folder per agent run (prompt, run script, events, exit code).
+  runs: join(home, "runs"),
 });
 
 export function readConfigFile(env: Env = process.env): ConfigFile {

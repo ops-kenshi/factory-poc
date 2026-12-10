@@ -7,7 +7,9 @@
 //   keys                                  [ project · synced 2m ago ]
 //
 // Both lists are live: they reload on the daemon's events (SSE).
+import { attachArgv } from "@factory/agent";
 import {
+  type Artifact,
   type Card,
   type DaemonClient,
   type FactoryEvent,
@@ -16,6 +18,7 @@ import {
   type Project,
   type Run,
   type Settings,
+  type Stage,
   STEPS,
   type Step,
   type SyncResult,
@@ -47,6 +50,23 @@ import { editSettings } from "./settings-page.ts";
 
 type Focus = "works" | "cards" | "detail";
 type JobView = Job & { runs: Run[] };
+type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
+const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
+
+// ✓ Planning 4m ─ / Development 3m ─ · Testing ─ · Delivery
+function stageStrip(stages: Stage[]): Seg[] {
+  const out: Seg[] = [];
+  stages.forEach((s, i) => {
+    if (i > 0) out.push(dimSeg(" ─ "));
+    const name = s.name[0]!.toUpperCase() + s.name.slice(1);
+    const took = s.startedAt ? shortDuration((s.finishedAt ?? Date.now()) - s.startedAt) : "";
+    if (s.state === "passed") out.push({ text: "✓ ", fg: theme.focus, bold: true }, { text: name }, dimSeg(took ? ` ${took}` : ""));
+    else if (s.state === "running") out.push(markSeg("running", Math.floor(Date.now() / 150)), { text: ` ${name}`, bold: true }, dimSeg(` ${took}`));
+    else if (s.state === "failed") out.push({ text: "✗ ", fg: theme.failure, bold: true }, { text: name, fg: theme.failure });
+    else out.push(dimSeg(`· ${name}`));
+  });
+  return out;
+}
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const ago = (ms: number) => `${shortDuration(Date.now() - ms)} ago`;
@@ -151,6 +171,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   let jobs: JobView[] = [];
   // What the detail panel shows: the last list moved in.
   let detailOf: "card" | "work" = "card";
+  // The selected work's jobs and artifacts, and what its Log and Plan tabs show.
+  let workView: WorkView | null = null;
+  let logLines: string[] = [];
+  let planText = "";
+  // A work just acted on (go, cancel, retry): the list follows it to its new tab until you move yourself.
+  let followWork: string | null = null;
   let sync: SyncState | null = null;
   let connected = true;
   let syncing = false;
@@ -196,6 +222,11 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   const renderWorks = () => {
+    const followed = followWork ? allWorks.find((w) => w.id === followWork) : undefined;
+    if (followed) {
+      const at = WORK_TABS.findIndex((t) => t.statuses.includes(followed.status));
+      if (at >= 0 && at !== worksP.tab) worksP.setTab(at);
+    }
     const tab = WORK_TABS[worksP.tab]!;
     const list = allWorks.filter((w) => tab.statuses.includes(w.status));
     const g = grouping();
@@ -216,10 +247,32 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       })),
     );
     worksP.footer = list.length ? `${list.length} of ${allWorks.length}` : "";
+    if (followed) {
+      detailOf = "work";
+      works.select(followed.id);
+    }
+  };
+
+  const lastRun = () => {
+    const runs = (workView?.jobs ?? []).flatMap((j) => j.runs.map((r) => ({ ...r, type: j.type })));
+    return runs.sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
   };
 
   const renderWork = (w: Work) => {
     detailP.name = `WO-${w.number}`;
+    if (detailP.tabs !== WORK_TABS_DETAIL) {
+      detailP.tabs = WORK_TABS_DETAIL;
+      detailP.tab = 0;
+    }
+    if (detailP.tab === 1 || detailP.tab === 2) {
+      header.content = styled([{ text: plain(`WO-${w.number} ${w.title}`), bold: true }, dimSeg(detailP.tab === 1 ? `  ${lastRun() ? `${lastRun()!.type} · attempt ${lastRun()!.attempt}` : "no runs yet"}` : "  plan")]);
+      const rows = Math.max(1, details.height || 20);
+      details.content =
+        detailP.tab === 1
+          ? styled(...(logLines.length ? logLines.slice(-rows).map((l) => [{ text: plain(l) }]) : [[dimSeg("No output yet. a attaches to the running stage.")]]))
+          : styled(...(planText ? planText.split("\n").map((l) => [{ text: plain(l) }]) : [[dimSeg("No plan yet: Planning writes it.")]]));
+      return;
+    }
     header.content = styled([
       ...pill(w.status[0]!.toUpperCase() + w.status.slice(1), pillColor(WORK_PILL[w.status])),
       { text: " " },
@@ -239,7 +292,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         ...(wc.part ? [dimSeg(`  part: ${plain(wc.part)}`)] : []),
       ]);
     }
-    if (w.status === "pending") lines.push([], [dimSeg("Going (g) comes with M5.")]);
+    if (w.stages.length) lines.unshift(stageStrip(w.stages), []);
+    if (w.status === "pending") lines.push([], [dimSeg("g starts it: cards to “ai working”, a worktree, then Planning → Development → Testing.")]);
+    else if (w.status === "active") lines.push([], [dimSeg("a attaches to the running stage (q, esc or ctrl-c come back). x cancels.")]);
+    else if (w.status === "waiting") lines.push([], [dimSeg("r retries the failed step. x cancels.")]);
     details.content = styled(...lines);
   };
 
@@ -247,6 +303,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     const work = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id) : undefined;
     if (work) return renderWork(work);
     detailP.name = "Card";
+    if (detailP.tabs === WORK_TABS_DETAIL) {
+      detailP.tabs = ["Overview"];
+      detailP.tab = 0;
+    }
     const card = allCards.find((c) => c.id === cards.selected?.id);
     if (!card) {
       header.content = styled([dimSeg(project ? "No card selected." : "No project yet.")]);
@@ -286,6 +346,13 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const renderBar = () => {
     const k: [string, string][] =
       focus === "detail" ? [["h", "back"], ["o", "open"]] : [["j/k", "move"], ["[/]", "tab"], ["enter", "details"], ["o", "open"]];
+    if (detailOf === "work" && works.selected) {
+      const w = allWorks.find((x) => x.id === works.selected!.id);
+      if (w?.status === "pending") k.push(["g", "go"]);
+      if (w?.status === "active") k.push(["a", "attach"]);
+      if (w?.status === "waiting") k.push(["r", "retry"]);
+      if (w && w.status !== "delivered" && w.status !== "cancelled") k.push(["x", "cancel"]);
+    }
     k.push(["s", "sync"], ["R", "regroup"], [",", "settings"], ["p", "projects"], ["q", "quit"]);
     const state: string[] = [];
     if (project) state.push(project.name);
@@ -345,6 +412,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     renderWorks();
     renderCards();
     renderBar();
+    void loadWork();
   };
   const reloadSoon = () => {
     if (reloadTimer) clearTimeout(reloadTimer);
@@ -393,6 +461,82 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     ]);
     if (picked === "new") await addProject();
     else if (picked) await useProject(picked);
+  };
+
+  // The selected work's details, and its Log or Plan when that tab is open.
+  const loadWork = async () => {
+    const id = detailOf === "work" ? works.selected?.id : undefined;
+    if (!id) {
+      workView = null;
+      return;
+    }
+    try {
+      workView = await client.get<WorkView>(`/works/${id}`);
+      const run = lastRun();
+      if (detailP.tab === 1 && run) logLines = (await client.get<{ lines: string[] }>(`/runs/${run.id}/log?lines=400`)).lines;
+      else if (detailP.tab === 1) logLines = [];
+      if (detailP.tab === 2) {
+        planText = await client
+          .get<Artifact>(`/works/${id}/artifacts/plan`)
+          .then((a) => a.content ?? "")
+          .catch(() => "");
+      }
+    } catch (err) {
+      note = errText(err);
+    }
+    renderDetail();
+    renderBar();
+  };
+
+  const selectedWork = () => allWorks.find((w) => w.id === works.selected?.id) ?? null;
+
+  const workAction = async (action: "go" | "cancel" | "retry") => {
+    const w = selectedWork();
+    if (!w || modals.open) return;
+    if (action === "go") {
+      const ok = await modals.confirm(`Go on WO-${w.number}?`, [
+        [{ text: plain(w.title), bold: true }],
+        [],
+        [{ text: `Its ${w.cards.length} card${w.cards.length === 1 ? "" : "s"} move to “${settings?.statuses["ai working"] ?? "ai working"}” in ClickUp,` }],
+        [{ text: "a worktree is made, and Claude runs Planning → Development → Testing." }],
+      ], "Go", "Not now");
+      if (!ok) return;
+    }
+    if (action === "cancel") {
+      const ok = await modals.confirm(`Cancel WO-${w.number}?`, [
+        [{ text: "Its running stage stops. The cards stay where they are in ClickUp, and the branch and worktree stay." }],
+      ], "Cancel the work", "Keep it");
+      if (!ok) return;
+    }
+    try {
+      await client.post(`/works/${w.id}/${action}`);
+      followWork = w.id;
+      note = action === "go" ? `WO-${w.number} started` : action === "cancel" ? `WO-${w.number} cancelled` : `WO-${w.number} retrying`;
+    } catch (err) {
+      note = errText(err);
+    }
+    renderBar();
+  };
+
+  // Hands the terminal to the stage's tmux session; q, esc or ctrl-c come back.
+  const attach = async () => {
+    const w = selectedWork();
+    if (!w || modals.open) return;
+    await loadWork();
+    const run = lastRun();
+    const tmux = Bun.which("tmux");
+    if (!run?.tmuxSession || run.outcome !== "running") {
+      note = "nothing is running for this work";
+      return renderBar();
+    }
+    if (!tmux) {
+      note = "tmux isn't on PATH";
+      return renderBar();
+    }
+    await renderer.suspend();
+    Bun.spawnSync(attachArgv(tmux, run.tmuxSession), { stdio: ["inherit", "inherit", "inherit"] });
+    await renderer.resume();
+    void loadWork();
   };
 
   const regroup = async () => {
@@ -452,10 +596,12 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         break;
       case "j":
       case "down":
+        if (focus === "works") followWork = null;
         (focus === "works" ? works : cards).move(1);
         break;
       case "k":
       case "up":
+        if (focus === "works") followWork = null;
         (focus === "works" ? works : cards).move(-1);
         break;
       case "[":
@@ -464,10 +610,27 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
           cardsP.setTab(cardsP.tab + (k === "]" ? 1 : -1));
           renderCards();
         } else if (focus === "works") {
+          followWork = null;
           worksP.setTab(worksP.tab + (k === "]" ? 1 : -1));
           renderWorks();
           renderDetail();
+        } else if (focus === "detail" && detailOf === "work") {
+          detailP.setTab(detailP.tab + (k === "]" ? 1 : -1));
+          renderDetail();
+          void loadWork();
         }
+        break;
+      case "g":
+        if (detailOf === "work") void workAction("go");
+        break;
+      case "x":
+        if (detailOf === "work") void workAction("cancel");
+        break;
+      case "r":
+        if (detailOf === "work") void workAction("retry");
+        break;
+      case "a":
+        if (detailOf === "work") void attach();
         break;
       case "R":
         void regroup();
@@ -498,14 +661,17 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
   works.onMove = () => {
     if (focus === "works") detailOf = "work";
+    logLines = [];
+    planText = "";
     renderDetail();
+    void loadWork();
   };
 
   // ---------- start ----------
   client.follow({
     signal: follow.signal,
     onEvent: (e: FactoryEvent) => {
-      if (RELOAD_ON.has(e.kind) && (!project || e.projectId === project.id)) reloadSoon();
+      if ((RELOAD_ON.has(e.kind) || e.kind.startsWith("work.")) && (!project || e.projectId === project.id)) reloadSoon();
     },
     onConnection: (up) => {
       if (up === connected) return;
@@ -515,6 +681,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     },
   });
   const barTimer = setInterval(renderBar, 10_000);
+  // An open Log tab follows the run.
+  const logTimer = setInterval(() => {
+    if (detailOf === "work" && detailP.tab === 1 && !modals.open) void loadWork();
+  }, 2_000);
   setFocus("cards");
   renderCards();
 
@@ -535,6 +705,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   return () => {
     follow.abort();
     clearInterval(barTimer);
+    clearInterval(logTimer);
     if (reloadTimer) clearTimeout(reloadTimer);
     works.destroy();
     cards.destroy();

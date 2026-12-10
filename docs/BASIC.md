@@ -27,15 +27,13 @@ With `--tools ""` and `--json-schema '<schema>'`, the model called a `Structured
 
 The test was meant to show that your user allow rule `Bash(git rev-list *)` is dropped. Under the forced sandbox every command runs anyway, so these runs couldn't show it. The flag stays in the run script; it is documented to load only the listed sources.
 
-## (e) OpenTUI suspend/resume around `tmux attach`: Open, needs a person
+## (e) OpenTUI suspend/resume around `tmux attach`: Verified
 
-`packages/tui/scratch/attach-spike.ts` (git-ignored) needs a real terminal:
+`packages/tui/scratch/attach-spike.ts` (git-ignored) suspends the renderer, runs `env -u TMUX tmux -L factory-spike attach`, then resumes. Run in your own terminal, the TUI came back intact after detaching.
 
-```sh
-bun packages/tui/scratch/attach-spike.ts   # a = attach, Ctrl-b d = detach, q = quit
-```
+Detaching took `Ctrl-b Ctrl-b d`, not `Ctrl-b d`, because the spike ran inside your own tmux: the first `Ctrl-b` goes to the outer tmux. cards-automate solves the same problem in `automate.tmux.conf` with a no-prefix `C-Escape` binding.
 
-Pass if, after each detach, the borders and colours are redrawn, keys still work and no stray characters show.
+**What this means for the design:** factory's run panes only show output (`claude -p` takes no typing), so `agent/tmux.conf` sets no prefix at all and binds plain keys with `bind -n`: `q`, `Escape` and `C-c` detach. Binding `C-c` this way also means it can't interrupt the run by accident. The status line says so, as cards-automate's does.
 
 ## (f) The fork under Bun: Verified
 

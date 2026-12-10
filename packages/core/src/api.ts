@@ -1,0 +1,74 @@
+// What the daemon's HTTP API returns. The TUI uses these types; it never reads the db itself.
+
+export interface Health {
+  ok: true;
+  pid: number;
+  startedAt: number;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  repoPath: string;
+  repoUrl: string | null;
+  createdAt: number;
+}
+
+export interface NewProject {
+  name: string;
+  repoPath: string;
+  repoUrl?: string | null;
+}
+
+export interface Card {
+  projectId: string;
+  id: string;
+  customId: string | null;
+  name: string;
+  status: string;
+  statusType: string | null;
+  listId: string;
+  url: string;
+  // ClickUp's date_updated, in milliseconds.
+  dateUpdated: number;
+  // When the daemon last stored a change to it.
+  syncedAt: number;
+  // Set when the card is no longer in the folder (full sync, later).
+  goneAt: number | null;
+}
+
+export interface SyncState {
+  projectId: string;
+  source: string;
+  // The newest date_updated seen; the next sync asks for changes after it (minus an overlap).
+  cursorMs: number | null;
+  lastStartedAt: number | null;
+  lastFinishedAt: number | null;
+  lastError: string | null;
+}
+
+// One entry of the append-only event log.
+export interface FactoryEvent {
+  seq: number;
+  id: string;
+  projectId: string | null;
+  kind: string;
+  source: string;
+  workId: string | null;
+  jobId: string | null;
+  runId: string | null;
+  cardId: string | null;
+  // Dedupes events from outside (e.g. "clickup:<card>:<date_updated>").
+  externalId: string | null;
+  payload: Record<string, unknown>;
+  at: number;
+}
+
+export type NewEvent = Pick<FactoryEvent, "kind" | "source"> &
+  Partial<Pick<FactoryEvent, "projectId" | "workId" | "jobId" | "runId" | "cardId" | "externalId" | "payload">>;
+
+export interface SyncResult {
+  fetched: number;
+  changed: number;
+  cursorMs: number | null;
+}

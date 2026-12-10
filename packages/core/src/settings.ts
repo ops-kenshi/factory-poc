@@ -1,0 +1,109 @@
+// A project's settings: everything chosen in onboarding, editable later on the settings page. Stored per section
+// (one row per top-level key), parsed here so missing values fall back to these defaults and a new setting needs no
+// migration.
+import { prettifyError, z } from "zod";
+
+// The agent jobs that each get their own model.
+export const AGENT_JOBS = ["work-creation", "planning", "development", "testing"] as const;
+export type AgentJob = (typeof AGENT_JOBS)[number];
+
+export const MODELS = ["default", "opus", "sonnet", "haiku", "fable"] as const;
+export const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+
+const modelChoice = z.object({
+  model: z.enum(MODELS).default("default"),
+  effort: z.enum(EFFORTS).default("medium"),
+});
+
+// The ClickUp status each step maps to. Empty until picked in onboarding.
+const status = z.string().nullable().default(null);
+
+export const settingsSchema = z.strictObject({
+  clickup: z
+    .object({
+      teamId: z.string().default(""),
+      folderId: z.string().default(""),
+      // Overrides the folder's lists when set (e.g. for nested folders).
+      listIds: z.array(z.string()).default([]),
+    })
+    .prefault({}),
+  statuses: z
+    .object({
+      "ready for ai": status,
+      "ai working": status,
+      "ready for human": status,
+      complete: status,
+    })
+    .prefault({}),
+  sync: z
+    .object({
+      intervalMinutes: z.number().positive().default(5),
+    })
+    .prefault({}),
+  git: z
+    .object({
+      // Empty: found from origin/HEAD when the project is checked.
+      baseBranch: z.string().default(""),
+    })
+    .prefault({}),
+  worktree: z
+    .object({
+      enabled: z.boolean().default(true),
+      // Empty: <repo>/.worktrees
+      dir: z.string().default(""),
+      // Globs copied from the main checkout into each new worktree (e.g. ".env").
+      copy: z.array(z.string()).default([]),
+      setup: z.string().default(""),
+      teardown: z.string().default(""),
+    })
+    .prefault({}),
+  models: z
+    .object({
+      "work-creation": modelChoice.prefault({}),
+      planning: modelChoice.prefault({}),
+      development: modelChoice.prefault({}),
+      testing: modelChoice.prefault({}),
+    })
+    .prefault({}),
+  agent: z
+    .object({
+      testCommand: z.string().default(""),
+      // Extra Bash permission rules for agent runs, e.g. "Bash(just lint *)".
+      allowBash: z.array(z.string()).default([]),
+      commitTemplate: z.string().default(":sparkles: [{key}] {subject}"),
+    })
+    .prefault({}),
+  delivery: z
+    .object({
+      draftPr: z.boolean().default(false),
+    })
+    .prefault({}),
+});
+
+export type Settings = z.infer<typeof settingsSchema>;
+export type SettingsSection = keyof Settings;
+export const SETTINGS_SECTIONS = Object.keys(settingsSchema.shape) as SettingsSection[];
+
+// A change to some sections; each given section is merged over the current one.
+export type SettingsPatch = { [K in SettingsSection]?: Partial<Settings[K]> };
+
+export const defaultSettings = (): Settings => settingsSchema.parse({});
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+// A settings change that doesn't validate. The message lists each problem.
+export class SettingsError extends Error {}
+
+// Merges a patch over the current settings (one level deep, per section) and validates the result.
+export function applySettingsPatch(current: Settings, patch: unknown): Settings {
+  if (!isPlainObject(patch)) throw new SettingsError("A settings change must be an object");
+  const next: Record<string, unknown> = { ...current };
+  for (const [key, value] of Object.entries(patch)) {
+    const before = next[key];
+    next[key] = isPlainObject(before) && isPlainObject(value) ? { ...before, ...value } : value;
+  }
+  const parsed = settingsSchema.safeParse(next);
+  if (!parsed.success) throw new SettingsError(prettifyError(parsed.error));
+  return parsed.data;
+}

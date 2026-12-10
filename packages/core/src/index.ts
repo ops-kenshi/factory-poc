@@ -1,2 +1,5 @@
-// Domain types, settings schema, status steps, work-creation output schema, daemon API types and client.
+// Domain types, settings schema, status steps, daemon API types.
+export * from "./api.ts";
+export * from "./emitter.ts";
+export * from "./settings.ts";
 export * from "./statuses.ts";

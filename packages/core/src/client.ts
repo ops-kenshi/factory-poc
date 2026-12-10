@@ -91,6 +91,7 @@ export function daemonClient(config: Pick<MachineConfig, "home" | "port">) {
     // Slow calls (a clone, a worktree try) pass a longer timeout.
     post: <T>(path: string, body?: unknown, timeoutMs?: number) => call<T>("POST", path, body, timeoutMs),
     patch: <T>(path: string, body: unknown) => call<T>("PATCH", path, body),
+    del: <T>(path: string) => call<T>("DELETE", path),
   };
 }
 

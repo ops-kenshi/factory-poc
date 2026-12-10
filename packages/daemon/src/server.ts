@@ -27,6 +27,8 @@ export interface ApiOptions {
   log: EventLog;
   projects: Projects;
   startedAt: number;
+  // codeVersion() at start.
+  code: string;
   onStop: () => void;
   // Extra routes (the onboarding ones in setup.ts).
   extra?: (route: RouteFn) => void;
@@ -84,7 +86,7 @@ export function createApi(o: ApiOptions): Handler {
     return p;
   };
 
-  route("GET", "/health", () => json({ ok: true, pid: process.pid, startedAt: o.startedAt } satisfies Health), true);
+  route("GET", "/health", () => json({ ok: true, pid: process.pid, startedAt: o.startedAt, code: o.code } satisfies Health), true);
 
   route("GET", "/projects", () => json(db.projects.list()));
 

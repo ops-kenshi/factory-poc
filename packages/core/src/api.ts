@@ -4,6 +4,8 @@ export interface Health {
   ok: true;
   pid: number;
   startedAt: number;
+  // codeVersion() of the code the daemon loaded. Missing from daemons older than the check.
+  code?: string;
 }
 
 export interface Project {

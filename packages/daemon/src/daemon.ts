@@ -1,7 +1,7 @@
 // Wires the daemon together: db, event log, project intakes, the dispatcher, the runner, timers and the HTTP API.
 import { type Launcher, TmuxLauncher } from "@factory/agent";
 import { type ClickUp, connect, readToken } from "@factory/clickup";
-import { type MachineConfig, statePaths } from "@factory/core";
+import { codeVersion, type MachineConfig, statePaths } from "@factory/core";
 import { openDb } from "@factory/db";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { ensureSecret } from "./auth.ts";
@@ -114,6 +114,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     log,
     projects,
     startedAt,
+    code: codeVersion(),
     onStop: () => stop(),
     extra: (route) => {
       setupRoutes(route, clickup);

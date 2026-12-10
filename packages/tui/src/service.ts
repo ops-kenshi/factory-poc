@@ -1,7 +1,7 @@
 // The daemon as a background service, like `colima start`: start does its checks, launches the daemon detached
 // (output to ~/.factory/daemon.log), waits until it answers, prints a summary, and gives the terminal back.
 // Everything after launch goes through the daemon's HTTP API.
-import { configPath, daemonClient, type MachineConfig, type Project, statePaths, type SyncState } from "@factory/core";
+import { codeVersion, configPath, daemonClient, type Health, type MachineConfig, type Project, statePaths, type SyncState } from "@factory/core";
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -55,6 +55,10 @@ async function projectLines(config: MachineConfig): Promise<void> {
   }
 }
 
+// A daemon started before the checkout's code last changed: it lacks newer routes and fixes until restarted.
+export const isStale = (h: Health) => h.code !== codeVersion();
+const staleNote = (config: MachineConfig) => warn("daemon", `running older code than this checkout · \`${config.alias} restart\` loads the new code`);
+
 export async function start(config: MachineConfig): Promise<number> {
   const client = daemonClient(config);
   const paths = statePaths(config.home);
@@ -64,6 +68,7 @@ export async function start(config: MachineConfig): Promise<number> {
   const health = await client.health();
   if (health) {
     ok("daemon", `already running · pid ${health.pid} · ${client.url}`);
+    if (isStale(health)) staleNote(config);
     await projectLines(config);
     return 0;
   }
@@ -142,6 +147,7 @@ export async function status(config: MachineConfig): Promise<number> {
     return 1;
   }
   ok("daemon", `running · pid ${health.pid} · ${client.url} · up ${ago(health.startedAt).replace(" ago", "")}`);
+  if (isStale(health)) staleNote(config);
   ok("logs", statePaths(config.home).log);
   await projectLines(config);
   return 0;

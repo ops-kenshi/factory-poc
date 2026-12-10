@@ -62,6 +62,16 @@ type JobView = Job & { runs: RunView[] };
 type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
 const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
 const JOB_TABS_DETAIL = ["Overview", "Log"];
+// A comment factory wrote starts with this (stages.ts needsInfoComment).
+const FACTORY_MARK = "[factory]";
+// One line of a comment factory wrote: its mark in its own colour, what it asks of you bold.
+function factoryLine(l: string): Seg[] {
+  if (l.startsWith(FACTORY_MARK)) return [{ text: FACTORY_MARK, fg: theme.cyan, bold: true }, { text: l.slice(FACTORY_MARK.length) }];
+  const ask = "Add it to the card";
+  if (l.startsWith(ask)) return [{ text: ask, bold: true }, { text: l.slice(ask.length) }];
+  return [{ text: l }];
+}
+
 // Marks a row the detail panel draws a separator on (Panel.textRules).
 const RULE = "\u0000rule";
 
@@ -544,12 +554,13 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       rows = [];
       got.list.forEach((c, i) => {
         // The rule between two is drawn by the panel, joined to its border; this row is left blank for it.
-        if (i) rows.push([], [{ text: RULE }], []);
+        if (i) rows.push([{ text: RULE }]);
         const when = `${new Date(c.date).toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })} · ${ago(c.date)}`;
         const name = plain(c.author);
         const gap = Math.max(2, w - Bun.stringWidth(name) - Bun.stringWidth(when));
         rows.push([{ text: name, bold: true }, { text: " ".repeat(gap) }, dimSeg(when)]);
-        for (const l of plain(c.text).trimEnd().split("\n")) rows.push(...wrapSegs([{ text: l }], w));
+        const own = c.text.startsWith(FACTORY_MARK);
+        for (const l of plain(c.text).trim().split("\n")) rows.push(...wrapSegs(own ? factoryLine(l) : [{ text: l }], w));
       });
       rows.push([], [dimSeg("end of thread")]);
     }

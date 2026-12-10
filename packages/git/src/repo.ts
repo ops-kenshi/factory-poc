@@ -1,7 +1,7 @@
 // Looking at a repo for onboarding: is it one, where is its root, its remote, its base branch, and a guess at its
 // test command. And cloning one from a URL.
 import type { ClonePlan } from "@factory/core";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { git, run } from "./git.ts";
 
@@ -62,25 +62,70 @@ export function cloneName(url: string): string {
 export { looksLikeGitUrl } from "@factory/core";
 
 // Clones `url` into `<parent>/<name>`. Returns the new checkout's path.
-// Where cloning `url` into `folder` puts the repo (see ClonePlan).
-export function clonePlan(url: string, folder: string): ClonePlan {
+// Folders factory never clears: `/`, and any folder that is or holds a protected path (the home folder, factory's
+// own checkout and state, a project's repo).
+function guardClear(dir: string, protect: string[]): void {
+  if (dir === "/") throw new RepoError("factory won't clear /. Choose an empty folder, or type a new one.");
+  for (const p of protect.map((x) => resolve(x))) {
+    if (p === dir || p.startsWith(`${dir}/`)) {
+      throw new RepoError(`factory won't clear ${dir}: ${p === dir ? "it's" : `it holds ${p}`}. Choose an empty folder, or type a new one.`);
+    }
+  }
+}
+
+// Where cloning into `folder` puts the repo: always that folder (see ClonePlan). Throws for a file, or for a folder
+// with things in it that factory won't clear.
+export function clonePlan(folder: string, o: { protect?: string[]; holdIn: string }): ClonePlan {
   const dir = resolve(folder);
   const exists = existsSync(dir);
   if (exists && !statSync(dir).isDirectory()) throw new RepoError(`${dir} is a file, not a folder`);
-  if (!exists || readdirSync(dir).length === 0) return { path: dir, into: "folder", folderExists: exists };
-  const path = join(dir, cloneName(url));
-  if (existsSync(path)) throw new RepoError(`${path} already exists`);
-  return { path, into: "new", folderExists: true };
+  const names = exists ? readdirSync(dir).sort((a, b) => a.localeCompare(b)) : [];
+  if (!names.length) return { path: dir, into: "folder", folderExists: exists };
+  guardClear(dir, o.protect ?? []);
+  return { path: dir, into: "clear", folderExists: true, contents: { count: names.length, names: names.slice(0, 8), holdIn: o.holdIn } };
 }
 
-// Clones `url` into exactly `path` (missing or empty), making its parent folders if needed.
-export async function cloneRepo(url: string, path: string): Promise<{ path: string; output: string; ms: number }> {
+// Moves a file or folder, copying when it's on another volume.
+function move(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "EXDEV") throw err;
+    cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+    rmSync(from, { recursive: true, force: true });
+  }
+}
+
+// Clones `url` into exactly `path`, making its parent folders if needed. A folder with things in it is refused,
+// unless `clear`: then they're moved into a new folder under `holdIn` first (and moved back if the clone fails).
+export async function cloneRepo(
+  url: string,
+  path: string,
+  o: { clear?: boolean; holdIn?: string; protect?: string[] } = {},
+): Promise<{ path: string; output: string; ms: number; held: string | null }> {
   const dir = resolve(path);
-  if (existsSync(dir) && (!statSync(dir).isDirectory() || readdirSync(dir).length > 0)) throw new RepoError(`${dir} already exists and isn't an empty folder`);
+  if (existsSync(dir) && !statSync(dir).isDirectory()) throw new RepoError(`${dir} is a file, not a folder`);
+  const names = existsSync(dir) ? readdirSync(dir) : [];
+  let held: string | null = null;
+  if (names.length) {
+    if (!o.clear || !o.holdIn) throw new RepoError(`${dir} isn't empty`);
+    guardClear(dir, o.protect ?? []);
+    held = join(o.holdIn, `${new Date().toISOString().replace(/[:.]/g, "-")}-${basename(dir)}`);
+    mkdirSync(held, { recursive: true, mode: 0o700 });
+    for (const n of names) move(join(dir, n), join(held, n));
+  }
   mkdirSync(dirname(dir), { recursive: true });
   const r = await run(["git", "clone", "--", url, dir], { cwd: dirname(dir) });
-  if (!r.ok) throw new RepoError(`git clone failed:\n${r.out}`);
-  return { path: dir, output: r.out, ms: r.ms };
+  if (!r.ok) {
+    if (held) {
+      for (const n of existsSync(dir) ? readdirSync(dir) : []) rmSync(join(dir, n), { recursive: true, force: true });
+      mkdirSync(dir, { recursive: true });
+      for (const n of readdirSync(held)) move(join(held, n), join(dir, n));
+      rmSync(held, { recursive: true, force: true });
+    }
+    throw new RepoError(`git clone failed${held ? " (the folder's things are back in place)" : ""}:\n${r.out}`);
+  }
+  return { path: dir, output: r.out, ms: r.ms, held };
 }
 
 // A first guess at the repo's test command, from the files it has. Onboarding shows it for you to confirm.

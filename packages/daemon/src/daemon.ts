@@ -4,6 +4,8 @@ import { type ClickUp, connect, readToken } from "@factory/clickup";
 import { codeVersion, type MachineConfig, statePaths } from "@factory/core";
 import { openDb } from "@factory/db";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
 import { ensureSecret } from "./auth.ts";
 import { createDispatcher } from "./dispatcher.ts";
 import { createEventLog } from "./event-log.ts";
@@ -16,6 +18,8 @@ import { stageHandlers } from "./stages.ts";
 import { workCreationHandler } from "./work-creation.ts";
 import { workRoutes } from "./work-routes.ts";
 
+// factory's own checkout: a clone never clears a folder holding it.
+const FACTORY_ROOT = resolve(import.meta.dir, "../../..");
 const TICK_MS = 1000;
 const REAP_MS = 30_000;
 
@@ -117,7 +121,10 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     code: codeVersion(),
     onStop: () => stop(),
     extra: (route) => {
-      setupRoutes(route, clickup);
+      setupRoutes(route, clickup, {
+        holdIn: p.cleared,
+        protect: () => [homedir(), config.home, FACTORY_ROOT, ...db.projects.list().map((x) => x.repoPath)],
+      });
       workRoutes(route, { db, log });
     },
   });

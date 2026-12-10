@@ -5,8 +5,8 @@
 //   GET   /setup/clickup/spaces/:id/folders
 //   GET   /setup/clickup/folders/:id/statuses?lists=a,b   statuses in board order + a first guess per step
 //   POST  /setup/repo/inspect {path}                        root, remote, base branch, test command guess
-//   POST  /setup/repo/clone-plan {url, folder}              where a clone into folder goes (ClonePlan)
-//   POST  /setup/repo/clone {url, path}                     clones into exactly path (missing or empty)
+//   POST  /setup/repo/clone-plan {url, folder}              whether folder is empty, or what clearing it would move
+//   POST  /setup/repo/clone {url, path, clear?}             clones into path; with clear, its things are moved aside
 //   POST  /setup/worktree/try {repoPath, worktree, base?}   a throwaway worktree, timed, then removed
 import { type ClickUp, TokenError } from "@factory/clickup";
 import { guessStatuses } from "@factory/core";
@@ -20,7 +20,8 @@ const str = (v: unknown, name: string): string => {
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : []);
 
-export function setupRoutes(route: RouteFn, clickup: () => Promise<ClickUp>): void {
+// `protect`: folders a clone never clears (or any folder holding one); `holdIn`: where cleared things go.
+export function setupRoutes(route: RouteFn, clickup: () => Promise<ClickUp>, o: { protect: () => string[]; holdIn: string }): void {
   // ClickUp calls: a missing token or a refusal is the daemon's upstream failing (502), with its message.
   const cu = async <T>(fn: (c: ClickUp) => Promise<T>): Promise<Response> => {
     try {
@@ -57,12 +58,12 @@ export function setupRoutes(route: RouteFn, clickup: () => Promise<ClickUp>): vo
 
   route("POST", "/setup/repo/clone-plan", async ({ req }) => {
     const b = await body(req);
-    return repo(async () => clonePlan(str(b.url, "url"), str(b.folder, "folder")));
+    return repo(async () => clonePlan(str(b.folder, "folder"), { protect: o.protect(), holdIn: o.holdIn }));
   });
 
   route("POST", "/setup/repo/clone", async ({ req }) => {
     const b = await body(req);
-    return repo(() => cloneRepo(str(b.url, "url"), str(b.path, "path")));
+    return repo(() => cloneRepo(str(b.url, "url"), str(b.path, "path"), { clear: b.clear === true, holdIn: o.holdIn, protect: o.protect() }));
   });
 
   route("POST", "/setup/worktree/try", async ({ req }) => {

@@ -53,6 +53,8 @@ export const statePaths = (home: string) => ({
   runs: join(home, "runs"),
   // Per work and revision, what its stages write (plan, summaries); outside the repo so it's never committed.
   works: join(home, "works"),
+  // What a clone into a folder with things in it moved aside, one folder per clone.
+  cleared: join(home, "cleared"),
 });
 
 export function readConfigFile(env: Env = process.env): ConfigFile {

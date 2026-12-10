@@ -73,7 +73,7 @@ export function copyFiles(root: string, path: string, globs: string[]): string[]
 export async function addWorktree(
   root: string,
   o: WorktreeOptions & { branch: string; base?: string; name: string },
-): Promise<{ path: string; steps: Step[] }> {
+): Promise<{ path: string; steps: Step[]; copied: string[] }> {
   const dir = worktreesDir(root, o.dir);
   const path = join(dir, o.name);
   const steps: Step[] = [];
@@ -96,7 +96,7 @@ export async function addWorktree(
     steps.push({ name: "setup", ok: setup.ok, ms: setup.ms, output: setup.out });
     if (!setup.ok) throw new WorktreeError(`The setup command failed (exit ${setup.code})`, steps);
   }
-  return { path, steps };
+  return { path, steps, copied };
 }
 
 // Runs the teardown command, then removes the worktree (its branch stays unless `deleteBranch`).

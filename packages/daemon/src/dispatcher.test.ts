@@ -144,3 +144,9 @@ test("retry resumes a waiting work; cancel stops it, and a cancelled work isn't 
   expect(rules(event("work.cancel_requested", { workId: "w" }), snap({ work: work() })).map((a) => a.kind)).toEqual(["cancelWork", "workStatus"]);
   expect(rules(event("work.cancel_requested", { workId: "w" }), snap({ work: work({ status: "delivered" }) }))).toEqual([]);
 });
+
+test("a card change marks its live work, but a status move alone doesn't", () => {
+  const e = (change: string) => event("card.upserted", { cardId: "c", payload: { change } });
+  expect(rules(e("updated"), snap({ inWork: true }))).toEqual([{ kind: "markCardChanged", projectId: "p", cardId: "c" }]);
+  expect(rules(e("status"), snap({ inWork: true }))).toEqual([]);
+});

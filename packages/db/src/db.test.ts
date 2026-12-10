@@ -37,8 +37,10 @@ describe("cards", () => {
     expect(db.cards.upsert(p.id, task("a", 100))).toBe("inserted");
     expect(db.cards.upsert(p.id, task("a", 100))).toBe("unchanged");
     expect(db.cards.upsert(p.id, task("a", 90, "done"))).toBe("unchanged");
-    expect(db.cards.upsert(p.id, task("a", 200, "ready for ai"))).toBe("updated");
-    expect(db.cards.get(p.id, "a")).toMatchObject({ status: "ready for ai", dateUpdated: 200, goneAt: null });
+    // Only the status moved.
+    expect(db.cards.upsert(p.id, task("a", 200, "ready for ai"))).toBe("status");
+    expect(db.cards.upsert(p.id, { ...task("a", 300, "ready for ai"), name: "Card a, renamed" })).toBe("updated");
+    expect(db.cards.get(p.id, "a")).toMatchObject({ status: "ready for ai", dateUpdated: 300, goneAt: null });
     expect(db.cards.list(p.id, { status: "READY FOR AI" }).map((c) => c.id)).toEqual(["a"]);
   });
 });

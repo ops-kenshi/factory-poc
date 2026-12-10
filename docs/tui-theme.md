@@ -206,7 +206,7 @@ What factory changed on ClickUp for a project, like `git log --decorate`:
 │                                                                      ││                                              │
 ```
 
-- **Rows:** one per footprint, newest first: the time column, `WO-n`, the card, the kind (`status`, `comment +` for one factory wrote, `comment ~` for one it edited), and the change. The mark is a green `•` while the change is still in ClickUp and a dim `–` once a restore undid it. The last row, `start`, stands for "before any footprint".
+- **Rows:** one per footprint, newest first: the time column, `WO-n`, the card, the kind (`status`, `comment +` for one factory wrote, `comment ~` for one it edited, `tag +`/`tag −`), and the change. The mark is a green `•` while the change is still in ClickUp and a dim `–` once a restore undid it. The last row, `start`, stands for "before any footprint".
 - **Snapshots** are tags on the row they sit at, at the row's right: `◆ name`, bold green for yours and dim for the automatic `before go WO-n`.
 - **Keys:** `t` tags the row under the cursor, `r` restores the snapshot on or below it, `d` deletes a tag, `enter`/`l` the detail, `1` the project (`enter` switches).
 - **Restore** goes through popups: the final diff (`N footprints → M requests`, one line per request, `?` and amber for a change someone made since), then an amber question for each of those with **Keep theirs** as the default, then a last confirm (default **Not now**), then what happened: restored, kept, already as it was, failed (red).

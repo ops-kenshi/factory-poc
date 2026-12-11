@@ -632,7 +632,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         const when = `${new Date(c.date).toLocaleString("en-US", { month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })} · ${ago(c.date)}`;
         const name = plain(c.author);
         const gap = Math.max(2, w - Bun.stringWidth(name) - Bun.stringWidth(when));
-        rows.push([{ text: name, bold: true }, { text: " ".repeat(gap) }, dimSeg(when)]);
+        rows.push([{ text: name, bold: true, fg: theme.cyan }, { text: " ".repeat(gap) }, dimSeg(when)]);
         const body = c.lines.length ? commentRows(c.lines) : plain(c.text).trim().split("\n").map((l) => (l ? [{ text: l }] : []));
         for (const l of body) rows.push(...(l.length ? wrapSegs(l, w) : [[]]));
         // Its pictures, as cards shows them: the name, then the picture centred, at its own size within the room

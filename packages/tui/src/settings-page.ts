@@ -1,23 +1,13 @@
 // Settings (`,`): the onboarding sections again, for a saved project. Each section is edited on a copy and saved
 // (PATCH) when you pick "Save"; esc leaves it unchanged.
-import { type DaemonClient, type Project, type Settings, type SettingsSection, STEPS } from "@factory/core";
-import { dimSeg, type Modals, type PickDetail, plain, type Seg, theme } from "@factory/tui-kit";
-import { basicsFields, browseFolder, form, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
+import { type DaemonClient, type Project, type Settings, type SettingsSection, type SetupStatuses, STEPS } from "@factory/core";
+import { dimSeg, type Modals, type PickDetail, plain, theme } from "@factory/tui-kit";
+import { basicsFields, browseFolder, fieldRows, form, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-// A label column and a value, for the detail box under the settings list.
-const line = (label: string, value: string | null, w = 18): Seg[] => [dimSeg(label.padEnd(w)), value ? { text: plain(value) } : dimSeg("—")];
-
-// The statuses as a map: triage, then each step, in the order cards go through them.
-function statusRows(c: Settings): Seg[][] {
-  const rows: Seg[][] = [line("triage", c.triage.statuses.length ? c.triage.statuses.join(", ") : "none"), [dimSeg("  ↓")]];
-  STEPS.forEach((s, i) => {
-    rows.push(line(s, c.statuses[s]));
-    if (i < STEPS.length - 1) rows.push([dimSeg("  ↓")]);
-  });
-  return rows;
-}
+// The statuses form's fields read only the draft; the folder's statuses are needed only to edit them.
+const NO_STATUSES: SetupStatuses = { statuses: [], lists: [], mismatched: false, guess: {} };
 
 export async function editSettings(m: Modals, client: DaemonClient, project: Project, o: { alias: string }): Promise<void> {
   let current: Settings;
@@ -41,14 +31,14 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
   let at = 0;
   for (;;) {
     const c = current;
-    // What each row holds, shown in the box under the list.
-    const detail: Record<Row, Seg[][]> = {
-      clickup: [[{ text: plain(c.clickup.folderName || c.clickup.folderId || "—") }]],
-      statuses: statusRows(c),
-      worktree: [[{ text: c.worktree.enabled ? `on · setup: ${plain(c.worktree.setup || "none")}` : "off" }]],
-      models: [[{ text: `planning ${c.models.planning.model} · development ${c.models.development.model}` }]],
-      basics: [[{ text: plain(`test: ${c.agent.testCommand || "—"} · sync every ${c.sync.intervalMinutes} min · tag “${c.triage.needsInfoTag || "none"}”`) }]],
-      token: [[{ text: "Kept in the keychain." }]],
+    // What each row holds, shown in the box under the list as its form lists it: enter edits it in that box.
+    const detail: Record<Row, PickDetail["rows"]> = {
+      clickup: [[{ text: `  ${"Folder".padEnd(16)}` }, dimSeg(`  ${plain(c.clickup.folderName || c.clickup.folderId || "—")}`)], [], [dimSeg("  Enter browses ClickUp for another folder, then its statuses.")]],
+      statuses: fieldRows(statusFields(m, c, NO_STATUSES).fields, "Save"),
+      worktree: fieldRows(worktreeFields(m, c, client, () => project.repoPath), "Save"),
+      models: fieldRows(modelFields(m, c), "Save"),
+      basics: fieldRows(basicsFields(m, c), "Save"),
+      token: [[dimSeg("  Kept in the macOS keychain; the TUI never sees it.")]],
     };
     const rows: { label: string; value: Row }[] = [
       { label: "ClickUp folder", value: "clickup" },
@@ -62,6 +52,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
       start: at,
       cancel: "close",
       filter: false,
+      enter: "edit",
       detail: (r): PickDetail => ({ title: r.label, rows: detail[r.value] }),
     });
     if (picked === null) return;
@@ -80,29 +71,36 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
         if (await form(m, `Statuses · ${folder.folder.name}`, f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["clickup", "statuses", "triage"]);
         break;
       }
-      case "statuses": {
-        const s = await loadStatuses(m, client, draft.clickup.folderId, draft.clickup.listIds);
-        if (!s) break;
-        const f = statusFields(m, draft, s);
-        if (await form(m, "Statuses", f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["statuses", "triage"]);
+      case "statuses":
+        await m.docked(async () => {
+          const s = await loadStatuses(m, client, draft.clickup.folderId, draft.clickup.listIds);
+          if (!s) return;
+          const f = statusFields(m, draft, s);
+          if (await form(m, "Statuses", f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["statuses", "triage"]);
+        });
         break;
-      }
       case "worktree":
-        if (await form(m, "Worktree", worktreeFields(m, draft, client, () => project.repoPath), { done: "Save" })) await save(draft, ["worktree"]);
+        await m.docked(async () => {
+          if (await form(m, "Worktree", worktreeFields(m, draft, client, () => project.repoPath), { done: "Save" })) await save(draft, ["worktree"]);
+        });
         break;
       case "models":
-        if (await form(m, "Model per job", modelFields(m, draft), { done: "Save" })) await save(draft, ["models"]);
+        await m.docked(async () => {
+          if (await form(m, "Model per job", modelFields(m, draft), { done: "Save" })) await save(draft, ["models"]);
+        });
         break;
       case "basics":
-        if (await form(m, "Commands", basicsFields(m, draft), { done: "Save" })) await save(draft, ["git", "agent", "sync", "delivery", "triage"]);
+        await m.docked(async () => {
+          if (await form(m, "Commands", basicsFields(m, draft), { done: "Save" })) await save(draft, ["git", "agent", "sync", "delivery", "triage"]);
+        });
         break;
       case "token":
-        await m.message("ClickUp token", [
+        await m.docked(() => m.message("ClickUp token", [
           [{ text: "The token stays in the macOS keychain; the TUI never sees it." }],
           [],
           [{ text: "To change it, quit and run " }, { text: "just preflight", bold: true }, { text: " in the factory repo," }],
           [{ text: `then ${o.alias} restart.` }],
-        ]);
+        ]));
         break;
     }
   }

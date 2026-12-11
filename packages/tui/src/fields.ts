@@ -14,7 +14,7 @@ import {
   WORKTREE_TARGET_MS,
   type WorktreeTry,
 } from "@factory/core";
-import { dimSeg, type Modals, type PickItem, plain, type Seg, theme, type TreeSource } from "@factory/tui-kit";
+import { cut, dimSeg, type Modals, type PickItem, plain, type Seg, theme, type TreeSource } from "@factory/tui-kit";
 
 export type Field = { label: string; value: () => string; edit: () => Promise<void> };
 
@@ -43,6 +43,12 @@ export async function form(
     at = picked;
     await fields[picked]!.edit();
   }
+}
+
+// A form's fields as its list shows them (label, then the value dim), for a box that previews the form.
+export function fieldRows(fields: Field[], done = "Continue"): Seg[][] {
+  const w = Math.min(36, Math.max(...fields.map((f) => Bun.stringWidth(f.label)), Bun.stringWidth(done), 4));
+  return fields.map((f) => [{ text: `  ${plain(f.label).padEnd(w)}` }, dimSeg(`  ${cut(plain(f.value() || "—"), 72 - w - 12)}`)]);
 }
 
 export const textField = (

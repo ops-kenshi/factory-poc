@@ -84,6 +84,10 @@ export class Modals {
   private flows = 0;
   // The open popup's width: `width`, or wider for the folder browser.
   private boxWidth: number;
+  // What the popup last showed, and, inside `docked`, that content held in place while the flow's popups go in the box
+  // under it.
+  private last: { title: string; body: Seg[][]; right?: string } | null = null;
+  private held: { title: string; body: Seg[][]; right?: string } | null = null;
 
   constructor(
     private renderer: CliRenderer,
@@ -115,6 +119,25 @@ export class Modals {
     }
   }
 
+  /**
+   * Runs a flow in the box under the popup that just closed (a pick list's detail box): that popup stays as it was,
+   * unfocused, and each popup the flow opens is drawn in the box under it, focused, so a list's row is edited where its
+   * detail was shown. The folder browser is too wide for it; open it before or after.
+   */
+  async docked<T>(flow: () => Promise<T>): Promise<T> {
+    if (!this.last) return this.run(flow);
+    this.held = this.last;
+    try {
+      return await this.run(flow);
+    } finally {
+      this.held = null;
+      this.popup.visible = false;
+      this.below.visible = false;
+      this.below.node.borderColor = theme.border;
+      this.renderer.requestRender();
+    }
+  }
+
   /** Give a keypress to the open popup. True when a popup or a flow is open (the screen should ignore the key). */
   key(k: KeyEvent): boolean {
     if (!this.active) return this.flows > 0;
@@ -130,7 +153,12 @@ export class Modals {
 
   private show(h: Handler, tone: Tone): void {
     this.active = h;
-    this.popup.tone = tone;
+    if (this.held) {
+      // The held popup is drawn unfocused; the box under it is the one in use.
+      this.popup.node.borderColor = theme.border;
+      this.below.tone = tone;
+      this.below.visible = true;
+    } else this.popup.tone = tone;
     this.popup.visible = true;
     h.draw();
   }
@@ -139,8 +167,12 @@ export class Modals {
     this.active = null;
     this.offTick?.();
     this.offTick = null;
-    this.popup.visible = false;
     this.below.visible = false;
+    if (this.held) {
+      this.renderer.requestRender();
+      return;
+    }
+    this.popup.visible = false;
     if (this.boxWidth !== this.width) {
       this.boxWidth = this.width;
       this.popup.resize(this.width);
@@ -149,14 +181,30 @@ export class Modals {
   }
 
   private paint(title: string, body: Seg[][], keyLine: Seg[], right?: string, detail?: PickDetail | null): void {
+    if (this.held) return this.paintDocked(title, body, keyLine, right);
+    this.last = { title, body, right };
     // As tall as the screen allows (lists scroll within ROWS themselves).
     const height = this.popup.set(title, body, keyLine, Math.max(4, this.renderer.height - 4), right);
     let below = 0;
     if (detail) {
       this.below.resize(this.boxWidth);
+      this.below.node.borderColor = theme.border;
       below = this.below.set(detail.title, detail.rows, [], Math.max(1, this.renderer.height - height - 4));
     }
     this.below.visible = !!detail;
+    this.place(height, below);
+  }
+
+  // Inside `docked`: the held popup on top, without its keys, and this popup in the box under it.
+  private paintDocked(title: string, body: Seg[][], keyLine: Seg[], right?: string): void {
+    const held = this.held!;
+    const height = this.popup.set(held.title, held.body, [], Math.max(4, this.renderer.height - 8), held.right);
+    this.below.resize(this.boxWidth);
+    const below = this.below.set(title, body, keyLine, Math.max(1, this.renderer.height - height - 4), right);
+    this.place(height, below);
+  }
+
+  private place(height: number, below: number): void {
     const left = Math.max(0, Math.floor((this.renderer.width - this.boxWidth) / 2));
     // Placed by its own height (a third of the way down, as every popup), so it stays put while the detail box under
     // it changes height from row to row; moved up only when that box wouldn't fit below.
@@ -171,7 +219,7 @@ export class Modals {
     title: string,
     items: PickItem<T>[],
     // `start`: the row the cursor starts on (else the current one, else the default).
-    o: { note?: Seg[][]; tone?: Tone; cancel?: string; start?: number; filter?: boolean; detail?: (item: PickItem<T>) => PickDetail | null } = {},
+    o: { note?: Seg[][]; tone?: Tone; cancel?: string; start?: number; filter?: boolean; enter?: string; detail?: (item: PickItem<T>) => PickDetail | null } = {},
   ): Promise<T | null> {
     return new Promise((resolve) => {
       let filter: string | null = null;
@@ -210,8 +258,8 @@ export class Modals {
           filter !== null
             ? keys(["type", "filter"], ["enter", "pick"], ["esc", "clear"])
             : o.filter === false
-              ? keys(["j/k", "move"], ["enter", "pick"], ["esc", o.cancel ?? "back"])
-              : keys(["j/k", "move"], ["/", "filter"], ["enter", "pick"], ["esc", o.cancel ?? "back"]),
+              ? keys(["j/k", "move"], ["enter", o.enter ?? "pick"], ["esc", o.cancel ?? "back"])
+              : keys(["j/k", "move"], ["/", "filter"], ["enter", o.enter ?? "pick"], ["esc", o.cancel ?? "back"]),
           undefined,
           here && o.detail ? o.detail(here) : null,
         );

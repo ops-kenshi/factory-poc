@@ -253,3 +253,39 @@ test("a panel draws textRules rows as separators joined to its border", async ()
   expect(lines[1]).toContain("one");
   t.renderer.destroy();
 });
+
+test("docked keeps the last popup in place and opens the flow's popups in the box under it", async () => {
+  const t = await createTestRenderer({ width: 90, height: 30 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  const frame = async () => {
+    await Bun.sleep(20);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
+  const sections = [
+    { label: "Models", value: "m" },
+    { label: "Commands", value: "c" },
+  ];
+  const picked = m.pick("Settings", sections, { filter: false, detail: (r) => ({ title: r.label, rows: [[{ text: "preview" }]] }) });
+  t.mockInput.pressKey("j");
+  t.mockInput.pressEnter();
+  expect(await picked).toBe("c");
+
+  const typed = m.docked(() => m.text("Test command", { initial: "bun test" }));
+  const f = await frame();
+  const lines = f.split("\n");
+  const settings = lines.findIndex((l) => l.includes("Settings"));
+  const field = lines.findIndex((l) => l.includes("Test command"));
+  expect(settings).toBeGreaterThanOrEqual(0);
+  expect(field).toBeGreaterThan(settings);
+  expect(f).toMatch(/▶ Commands/);
+  expect(f).toContain("› bun test");
+  t.mockInput.pressEnter();
+  expect(await typed).toBe("bun test");
+  expect(m.open).toBe(false);
+  expect(await frame()).not.toContain("Settings");
+  t.renderer.destroy();
+});

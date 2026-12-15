@@ -159,7 +159,7 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
 - **Marks:**
   - `▶`: the cursor in a menu or pick list. That row is bold in the border's colour with no background, and the other rows are indented the same width so the labels line up.
   - ` · current`: dim, after what's current where the cursor isn't on it.
-  - `❯`: the default.
+  - The suggested choice has no mark: the cursor starts on it.
 - **Several choices** (`Modals.pickMany`): each row starts with `✓` (bold green) when chosen and a dim `·` when not; `space` toggles, `enter` keeps the choice, `esc` leaves it as it was. A dim `N chosen` row sits under the list.
 - **Detail box** (`pick`'s `detail`): a second rounded box right under a pick list, same width, with a dim border and no key row. The list is placed by its own height (a third of the way down, like every popup) so it doesn't move as the box changes height from row to row; it moves up only when the box wouldn't fit below. Its title is the row under the cursor, and it shows what that row holds. Settings' list has no `/` filter (six rows) and no repo path.
 - **Editing in the detail box** (`Modals.docked`): settings' box shows the section's fields as its form lists them (label, value dim), and `enter` ("edit") edits them there: the list stays where it was, unfocused (dim border, no key row, `▶` still on the section), and the form, its text fields, pickers, messages and the saving spinner all open in the box under it, focused. Save or esc gives the list back. The ClickUp folder row is the exception: the folder browser is too wide for the box, so it and the statuses form after it open as popups.

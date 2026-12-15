@@ -3,7 +3,7 @@ import { BoxRenderable } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { cutLeft, listDir, repoBranch, tildify } from "./browse.ts";
 import { Modals } from "./modals.ts";
 
@@ -46,7 +46,7 @@ test("tildify and cutLeft shorten paths", () => {
   expect(cutLeft("/short", 10)).toBe("/short");
 });
 
-test("the browser: l goes in, h comes back to where you were, enter picks, ./ is the folder you're in", async () => {
+test("the browser: the folder you're in on top, l opens a folder, enter picks, h on top moves up, t types", async () => {
   const root = tree();
   const t = await createTestRenderer({ width: 120, height: 30 });
   const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
@@ -60,39 +60,53 @@ test("the browser: l goes in, h comes back to where you were, enter picks, ./ is
       await Bun.sleep(5);
     }
   };
-  const browse = (o: { allowType?: boolean } = {}) => m.browse("Pick", { start: root, ...o });
-  const key = (k: Parameters<typeof m.key>[0]) => m.key(k);
-  t.renderer.keyInput.on("keypress", key);
+  const frame = async () => {
+    await Bun.sleep(20);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
+  const browse = (o: { allowType?: boolean } = {}) => m.browse("Pick", { start: root, home: "/nowhere", ...o });
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
 
-  // dev/ is first: l goes in; the cursor starts on api/, j moves to web/; enter picks it.
+  // The cursor starts on dev/ (the first folder); l opens it, l again steps onto api/, j to web/; enter picks it.
   let r = browse();
+  const first = await frame();
+  expect(first).toMatch(/▼ .*factory-browse-/);
+  expect(first).toMatch(/▶ .{0,2}dev/);
+  await press("l");
+  const open = await frame();
+  expect(open).toMatch(/▼ .{0,2}dev/);
+  expect(open).toMatch(/api +git · trunk/);
+  expect(open).toContain("README.md");
   await press("l", "j", "enter");
   expect(await r).toEqual({ kind: "path", path: join(root, "dev/web") });
 
-  // h from dev/ comes back with the cursor on dev/; k reaches ./, which picks the folder you're in.
+  // k from dev/ reaches the top row, which picks the folder you're in.
   r = browse();
-  await press("l", "h", "k", "enter");
+  await press("k", "enter");
   expect(await r).toEqual({ kind: "path", path: root });
 
-  // The title row shows where you are.
+  // h on the top row moves up to its parent, with the folder you were in under it.
   r = browse();
-  await press("l");
-  await t.renderOnce();
-  expect(t.captureCharFrame()).toContain(join(root, "dev"));
-  await press("esc");
-  expect(await r).toBeNull();
+  await press("k", "h");
+  const up = await frame();
+  expect(up).toMatch(new RegExp(`▼ .{0,2}${dirname(root)} `));
+  expect(up).toMatch(/▼ .{0,2}factory-browse-/);
+  // The cursor is on the folder you came from; gg reaches the new top row.
+  await press("g", "g", "enter");
+  expect(await r).toEqual({ kind: "path", path: dirname(root) });
 
-  // / filters; t (when allowed) hands back the folder you're in, to type a path from.
+  // / filters (the rows it sits in stay); t (when allowed) hands back the folder under the cursor.
   r = browse({ allowType: true });
   await press("l", "/", "w", "e", "enter");
   expect(await r).toEqual({ kind: "path", path: join(root, "dev/web") });
   r = browse({ allowType: true });
-  await press("l", "t");
+  await press("t");
   expect(await r).toEqual({ kind: "type", dir: join(root, "dev") });
   t.renderer.destroy();
 });
 
-test("the tree loads levels asynchronously, goes into what can't be picked, and puts tags at the right edge", async () => {
+test("the tree loads levels asynchronously, enter opens what can't be picked, and puts tags at the right edge", async () => {
   const t = await createTestRenderer({ width: 120, height: 24 });
   const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
   t.renderer.root.add(parent);
@@ -109,18 +123,26 @@ test("the tree loads levels asynchronously, goes into what can't be picked, and 
     },
     where: (path: { label: string }[]) => path.map((p) => p.label).join(" › ") || "top",
   };
+  const frame = async () => {
+    await Bun.sleep(30);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
   const r = m.tree("Pick", source, { pick: (path, item) => `${path.map((p) => p.id).join("/")}/${item.id}` });
-  await Bun.sleep(30);
-  // enter on a space goes in; enter on the folder picks it.
+  expect(await frame()).toMatch(/▶ Engineering/);
+  // enter on a space opens it (loading… until its folders come); j then enter picks the folder.
   t.mockInput.pressEnter();
-  await Bun.sleep(30);
+  await Bun.sleep(1);
   await t.renderOnce();
-  const row = t.captureCharFrame().split("\n").find((l) => l.includes("Sprint"))!;
-  expect(row).toMatch(/▶ Sprint {10,}2 lists │/);
-  expect(t.captureCharFrame()).toContain("Engineering ─");
+  expect(t.captureCharFrame()).toContain("loading…");
+  const f = await frame();
+  expect(f).toMatch(/▼ Engineering/);
+  expect(f).toMatch(/ {4}Sprint {20,}2 lists │/);
+  expect(f).toContain("Engineering ─");
+  expect(f).toContain("1 of 3");
+  t.mockInput.pressKey("j");
   t.mockInput.pressEnter();
   expect(await r).toBe("eng/f1");
-  // Each level was asked for once (the preview of Engineering loaded it before going in).
   expect(asked.filter((a) => a === "eng")).toHaveLength(1);
   t.renderer.destroy();
 });
@@ -133,31 +155,41 @@ test("in the tree's filter ctrl+n/p move; esc goes back to the list, then clears
   t.renderer.keyInput.on("keypress", (k) => m.key(k));
   const names = ["alpha", "beta", "jade", "jet", "kilo"];
   const source = { children: () => ({ items: names.map((n) => ({ id: n, label: n, pick: true })) }), where: () => "top" };
-  const r = m.tree("Pick", source, { pick: (_p, item) => item.id });
   const frame = async () => {
     await Bun.sleep(20);
     await t.renderOnce();
     return t.captureCharFrame();
   };
-  const cursorOn = async () => (await frame()).match(/▶ (\w+)/)?.[1];
+  const open = () => m.tree("Pick", source, { pick: (_p, item) => item.id });
 
-  // j and k are typed into the filter, not moves.
+  // j and k are typed into the filter, not moves; ctrl+n/p move.
+  let r = open();
   t.mockInput.pressKey("/");
   await t.mockInput.typeText("j");
-  expect(await cursorOn()).toBe("jade");
   t.mockInput.pressKey("n", { ctrl: true });
-  expect(await cursorOn()).toBe("jet");
+  t.mockInput.pressKey("n", { ctrl: true });
   t.mockInput.pressKey("p", { ctrl: true });
-  expect(await cursorOn()).toBe("jade");
+  t.mockInput.pressEnter();
+  expect(await r).toBe("jade");
 
   // esc: back to the list, the filter stays and j moves.
+  r = open();
+  t.mockInput.pressKey("/");
+  await t.mockInput.typeText("j");
   t.mockInput.pressEscape();
-  expect(await frame()).toContain("esc clear filter");
+  const f = await frame();
+  expect(f).toContain("esc clear filter");
+  expect(f).not.toContain("alpha");
   t.mockInput.pressKey("j");
-  expect(await cursorOn()).toBe("jet");
-  expect(await frame()).not.toContain("alpha");
+  t.mockInput.pressEnter();
+  expect(await r).toBe("jet");
 
-  // esc again: the filter is cleared; once more: the browser closes.
+  // esc again: the filter is cleared; once more: the tree closes.
+  r = open();
+  t.mockInput.pressKey("/");
+  await t.mockInput.typeText("j");
+  t.mockInput.pressEscape();
+  await frame();
   t.mockInput.pressEscape();
   expect(await frame()).toContain("alpha");
   expect(await frame()).toContain("esc back");

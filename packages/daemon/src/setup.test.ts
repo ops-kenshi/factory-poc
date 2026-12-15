@@ -11,7 +11,7 @@ const fakeFetch = async (url: string) => {
   const path = new URL(url).pathname.replace("/api/v2", "");
   const routes: Record<string, unknown> = {
     "/team": { teams: [{ id: 1, name: "Acme" }] },
-    "/team/1/space": { spaces: [{ id: "S1", name: "Engineering" }] },
+    "/team/1/space": { spaces: [{ id: "S1", name: "Engineering", color: "#7b68ee" }, { id: "S2", name: "Ops", color: "red" }] },
     "/space/S1/folder": { folders: [{ id: "F1", name: "Sprint", lists: [{ id: "L1", name: "Web" }, { id: "L2", name: "API" }] }] },
     "/folder/F1": { id: "F1", name: "Sprint", lists: [{ id: "L1", name: "Web" }, { id: "L2", name: "API" }] },
     "/list/L1": { id: "L1", name: "Web", statuses: [{ status: "to do", orderindex: 0 }, { status: "AI ready", orderindex: 1 }, { status: "done", type: "closed", orderindex: 2 }] },
@@ -53,7 +53,11 @@ afterEach(() => {
 
 test("browses ClickUp down to a folder's statuses, with a first guess per step", async () => {
   expect(await read(api("/setup/clickup/teams"))).toEqual([{ id: "1", name: "Acme" }] as any);
-  expect((await read(api("/setup/clickup/teams/1/spaces")))[0].name).toBe("Engineering");
+  // A space's colour comes through when it's a #rrggbb colour, and is left out otherwise.
+  expect(await read(api("/setup/clickup/teams/1/spaces"))).toEqual([
+    { id: "S1", name: "Engineering", color: "#7b68ee" },
+    { id: "S2", name: "Ops" },
+  ] as any);
   expect((await read(api("/setup/clickup/spaces/S1/folders")))[0].lists).toHaveLength(2);
   const s = await read(api("/setup/clickup/folders/F1/statuses"));
   expect(s.statuses.map((x: { status: string }) => x.status)).toEqual(["to do", "AI ready", "done"]);

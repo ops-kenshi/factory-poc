@@ -129,7 +129,9 @@ const jobName = (type: string) => JOB_NAMES[type] ?? type;
 const ongoing = (j: Job) => j.state === "queued" || j.state === "leased" || j.state === "waiting";
 const lastRunOf = (j: JobView): RunView | null => [...j.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
 const JOB_PILL = { queued: "pending", leased: "running", waiting: "waiting", succeeded: "done", failed: "failed", cancelled: "gone" } as const;
-// How many rows the Jobs panel shows while it isn't focused (only what's running).
+// The Jobs panel's tabs: what's still to finish (queued, running, waiting to retry), and what's done.
+const JOB_TABS = ["Pending", "Finished"];
+// How many rows the Jobs panel shows while it isn't focused.
 const JOBS_COMPACT = 4;
 
 function jobMark(j: Job): Row["mark"] {
@@ -250,8 +252,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const projectP = new Panel(renderer, { name: "Project", key: "1", box: { height: 3, flexShrink: 0 } });
   const projectLine = new TextRenderable(renderer, { content: "", paddingX: 1, wrapMode: "none" });
   projectP.add(projectLine);
-  // What's running; all recent jobs when focused (it grows then).
-  const jobsP = new Panel(renderer, { name: "Jobs", key: "2", box: { height: 3, flexShrink: 0 } });
+  // Pending or finished jobs, a few rows; it grows when focused.
+  const jobsP = new Panel(renderer, { name: "Jobs", key: "2", tabs: JOB_TABS, box: { height: 3, flexShrink: 0 } });
   const jobList = new RowList(renderer);
   jobsP.add(jobList.node);
   jobsP.scrollsWith(jobList);
@@ -413,8 +415,9 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
 
   const renderJobs = () => {
     const open = focus === "jobs";
-    const list = open ? jobs : jobs.filter(ongoing);
-    jobList.empty = !project ? "No project yet." : open ? "No jobs yet." : "Nothing running.";
+    const pending = jobsP.tab === 0;
+    const list = jobs.filter((j) => ongoing(j) === pending);
+    jobList.empty = !project ? "No project yet." : pending ? "Nothing pending." : "No finished jobs yet.";
     jobList.setRows(
       list.map((j) => {
         const run = lastRunOf(j);
@@ -432,8 +435,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         };
       }),
     );
-    const running = jobs.filter(ongoing).length;
-    jobsP.footer = open ? `${jobs.length} recent` : running ? `${running} running` : "";
+    jobsP.footer = list.length ? `${list.length} ${pending ? "pending" : "recent"}` : "";
     if (!open) jobsP.node.height = Math.max(1, Math.min(list.length, JOBS_COMPACT)) + 2;
   };
 
@@ -1223,6 +1225,10 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
           followWork = null;
           worksP.setTab(worksP.tab + (k === "]" ? 1 : -1));
           renderWorks();
+          renderDetail();
+        } else if (focus === "jobs") {
+          jobsP.setTab(jobsP.tab + (k === "]" ? 1 : -1));
+          renderJobs();
           renderDetail();
         } else if (focus === "detail") detailTab(k === "]" ? 1 : -1);
         break;

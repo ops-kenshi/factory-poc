@@ -15,6 +15,8 @@ export class Popup {
   private inner: number;
   private title = "";
   private right = "";
+  /** Dim text at the right end of the bottom border, such as where a tree's cursor is (`4 of 309`). */
+  foot = "";
 
   constructor(renderer: CliRenderer, o: Omit<BoxOptions, "border"> = {}) {
     this.node = new BoxRenderable(renderer, {
@@ -84,6 +86,10 @@ export class Popup {
     const room = w - 4;
     const title = cut(this.title, Math.max(4, this.right ? Math.floor(room * 0.6) : room - 2));
     const titleEnd = drawSegs(buf, [{ text: ` ${title} `, bold: true }], x + 2, y, end);
+    if (this.foot) {
+      const f = cut(this.foot, room - 2);
+      drawSegs(buf, [{ text: f, fg: theme.dim }], end - Bun.stringWidth(f), y + this.node.height - 1, end);
+    }
     if (!this.right) return;
     const r = cutLeft(this.right, Math.max(1, end - titleEnd - 4));
     drawSegs(buf, [{ text: ` ${r} `, fg: theme.dim }], end - Bun.stringWidth(r) - 2, y, end);

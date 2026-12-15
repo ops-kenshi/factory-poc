@@ -6,10 +6,11 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { listDir, repoBranch, tildify } from "./browse.ts";
+import { fileIcon, folderIcon, type Icon } from "./icons.ts";
 import { Jumps } from "./jump.ts";
 import { ticker } from "./list.ts";
 import { Popup } from "./popup.ts";
-import { cut, dimSeg, keys, plain, type Seg, wrapSegs } from "./text.ts";
+import { cut, dimSeg, keys, plain, type Seg, width as width_, wrapSegs } from "./text.ts";
 import { theme } from "./theme.ts";
 
 // What the box under a pick list shows for the item under the cursor.
@@ -28,19 +29,20 @@ export type PickItem<T> = {
 
 type Tone = "ok" | "ask";
 
-// An item in a tree browser. `open`: it has children (l goes in). `pick`: enter resolves with it. `tag`: dim text at
-// the column's right edge. `dim`: drawn dim (an item you can't do anything with).
-export type TreeItem = { id: string; label: string; tag?: string; open?: boolean; pick?: boolean; dim?: boolean };
+// An item in a tree. `open`: it has children (l shows them). `pick`: enter resolves with it. `tag`: dim text at the
+// row's right edge. `dim`: drawn dim (an item you can't do anything with). `icon`, and `openIcon` while its children
+// are shown (icons.ts).
+export type TreeItem = { id: string; label: string; tag?: string; open?: boolean; pick?: boolean; dim?: boolean; icon?: Icon; openIcon?: Icon };
 export type TreeLevel = { items: TreeItem[]; error?: string | null };
 export interface TreeSource {
   // The items under `path` ([] is the top). May be async; each level is asked for once.
   children(path: TreeItem[]): TreeLevel | Promise<TreeLevel>;
-  // Where you are, for the top border's right end.
+  // Where the cursor's item is (its full path), for the top border's right end.
   where(path: TreeItem[]): string;
-  // A first row standing for the level you're in (the folder browser's `./`).
-  self?(path: TreeItem[]): TreeItem | null;
-  // Preview rows for `item`; null or absent: its children.
-  preview?(path: TreeItem[], item: TreeItem): Seg[][] | null;
+  // A row for the root itself, above its children (the folder browser's folder you're in).
+  self?(root: TreeItem[]): TreeItem | null;
+  // The root's parent, for h on a top row to move the root up; null or absent: it can't.
+  parent?(root: TreeItem[]): TreeItem[] | null;
   // What an empty level says.
   empty?: string;
 }
@@ -310,23 +312,31 @@ export class Modals {
   }
 
   /**
-   * A tree browser like yazi, nearly as big as the screen: the parent level, the level you're in, and a preview of
-   * the item under the cursor (its children, or what `source.preview` gives). Where you are is shown at the right end
-   * of the top border. j/k move, l goes into an item that has children, h back up (the cursor lands on where you came
-   * from), enter picks an item (or goes into one that can't be picked), / filters. `keys` adds keys of its own.
+   * A tree like lazygit's file tree, in one column: each item on its own row, indented under its parent, `▼`/`▶`
+   * before an item with children (shown or hidden), then its icon, its name, and its tag dim at the right edge. The
+   * cursor row has the quiet background. j/k move (and the list jumps), l opens an item (or steps into it once open),
+   * h closes it (or steps out to its parent; on a top row, `source.parent` can move the tree's root up), enter picks
+   * an item (or opens / closes one that can't be picked), / filters what's shown. Where the cursor is shows at the
+   * right end of the top border, its row number at the right end of the bottom one. `keys` adds keys of its own.
    * Children may load asynchronously ("loading…" until they come). Null on esc.
    */
-  tree<R>(title: string, source: TreeSource, o: { start?: TreeItem[]; pick: (path: TreeItem[], item: TreeItem) => R; keys?: TreeKey<R>[] }): Promise<R | null> {
+  tree<R>(
+    title: string,
+    source: TreeSource,
+    o: { root?: TreeItem[]; expand?: TreeItem[][]; pick: (path: TreeItem[], item: TreeItem) => R; keys?: TreeKey<R>[] },
+  ): Promise<R | null> {
     return new Promise((done_) => {
-      let path: TreeItem[] = o.start ?? [];
+      // The path whose children are the top rows; with `source.self`, its own row comes first, children under it.
+      let root: TreeItem[] = o.root ?? [];
+      const keyOf = (p: TreeItem[]) => p.map((i) => i.id).join("\0");
+      const expanded = new Set((o.expand ?? []).map(keyOf));
       let filter: string | null = null;
       // Whether keys go to the filter (after /), or move in the list (a filter can stay while you do).
       let typing = false;
       let offset = 0;
-      // Where the cursor was at each level, for coming back to it.
-      const memory = new Map<string, string>();
+      // The cursor, as the key of its row (so it stays on its item while levels load and rows come and go).
+      let cursorKey: string | null = null;
       const cache = new Map<string, TreeLevel | "loading">();
-      const keyOf = (p: TreeItem[]) => p.map((i) => i.id).join("\0");
       let handler: Handler | null = null;
       const level = (p: TreeItem[]): TreeLevel | "loading" => {
         const key = keyOf(p);
@@ -347,187 +357,204 @@ export class Modals {
           .catch((err: unknown): TreeLevel => ({ items: [], error: err instanceof Error ? err.message : String(err) }))
           .then((v) => {
             cache.set(key, v);
-            if (this.active === handler) {
-              if (keyOf(path) === key && cursorId) cursor = Math.max(0, items().findIndex((i) => i.id === cursorId));
-              draw();
-            }
+            if (this.active === handler) draw();
           });
         return "loading";
       };
-      // The level you're in: the self row (if any), then its items, filtered.
-      const items = (): TreeItem[] => {
-        const l = level(path);
-        const all = l === "loading" ? [] : l.items;
-        const words = (filter ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-        const shown = words.length ? all.filter((i) => words.every((w) => i.label.toLowerCase().includes(w))) : all;
-        const self = source.self?.(path);
-        return self ? [self, ...shown] : shown;
-      };
-      const firstReal = () => (source.self?.(path) && items().length > 1 ? 1 : 0);
-      let cursor = firstReal();
-      // The item the cursor should land on once a level loads.
-      let cursorId: string | null = null;
-      const go = (to: TreeItem[], focus?: string) => {
-        const here = items()[cursor];
-        if (here) memory.set(keyOf(path), here.id);
-        path = to;
-        filter = null;
-        typing = false;
-        offset = 0;
-        cursorId = focus ?? memory.get(keyOf(to)) ?? null;
-        const now = items();
-        const at = cursorId ? now.findIndex((i) => i.id === cursorId) : -1;
-        cursor = at >= 0 ? at : firstReal();
-      };
 
-      // Label on the left, tag (dim) at the column's right edge.
-      const cell = (text: Seg, tag: string | undefined, w: number): Seg[] => {
-        const t = tag ? ` ${tag}` : "";
-        const tw = Math.min(Bun.stringWidth(t), Math.max(0, w - 6));
-        const lw = w - tw;
-        const label = cut(text.text, lw);
-        return [{ ...text, text: label }, { text: " ".repeat(Math.max(0, lw - Bun.stringWidth(label))) }, ...(tw ? [dimSeg(cut(t, tw))] : [])];
+      // A row: an item (`path` is its parent's path), or a dim note under an open item (loading, empty, an error).
+      type Row = { key: string; depth: number; path: TreeItem[]; item: TreeItem } | { key: string; depth: number; note: string; error?: boolean };
+      const isItem = (r: Row): r is Extract<Row, { item: TreeItem }> => "item" in r;
+      const allRows = (): Row[] => {
+        const out: Row[] = [];
+        const walk = (p: TreeItem[], depth: number) => {
+          const l = level(p);
+          if (l === "loading") return out.push({ key: `${keyOf(p)}\0…`, depth, note: "loading…" });
+          if (l.error) out.push({ key: `${keyOf(p)}\0!`, depth, note: l.error, error: true });
+          else if (!l.items.length) out.push({ key: `${keyOf(p)}\0∅`, depth, note: source.empty ?? "nothing in here" });
+          for (const it of l.items) {
+            const full = [...p, it];
+            out.push({ key: keyOf(full), depth, path: p, item: it });
+            if (it.open && expanded.has(keyOf(full))) walk(full, depth + 1);
+          }
+        };
+        const self = source.self?.(root);
+        if (self) {
+          out.push({ key: keyOf(root), depth: 0, path: root, item: self });
+          walk(root, 1);
+        } else walk(root, 0);
+        return out;
+      };
+      // With a filter: the items whose name matches, the rows above them they sit in, and the root's own row.
+      const rows = (): Row[] => {
+        const all = allRows();
+        const words = (filter ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+        if (!words.length) return all;
+        const keep = new Set<string>();
+        for (const r of all) {
+          if (!isItem(r) || !words.every((w) => r.item.label.toLowerCase().includes(w))) continue;
+          keep.add(r.key);
+          for (let n = 1; n < r.path.length + 1; n++) keep.add(keyOf([...r.path.slice(0, n)]));
+        }
+        if (source.self) keep.add(keyOf(root));
+        return all.filter((r) => keep.has(r.key));
+      };
+      const cursorIn = (list: Row[]) => {
+        const at = cursorKey === null ? -1 : list.findIndex((r) => r.key === cursorKey);
+        if (at >= 0) return at;
+        // Where the cursor was isn't shown: the first item the filter matches, else the first that can be picked, else
+        // the first item.
+        const words = (filter ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+        const match = words.length ? list.findIndex((r) => isItem(r) && words.every((w) => r.item.label.toLowerCase().includes(w))) : -1;
+        if (match >= 0) return match;
+        const first = list.findIndex((r) => isItem(r) && r.item.pick && !(source.self && r.key === keyOf(root)));
+        return Math.max(0, first >= 0 ? first : list.findIndex(isItem));
       };
 
       const draw = () => {
-        const width = Math.max(60, Math.min(this.renderer.width - 4, 150));
+        const width = Math.max(60, Math.min(this.renderer.width - 4, 110));
         this.boxWidth = width;
         this.popup.resize(width);
         const inner = width - 4;
-        const sep: Seg = { text: " │ ", fg: theme.border };
-        const pw = Math.max(12, Math.floor(inner * 0.22));
-        const cw = Math.floor((inner - pw - 6) * 0.45);
-        const vw = inner - pw - cw - 6;
-        const rows = Math.max(5, Math.min(40, this.renderer.height - 6 - (filter !== null ? 1 : 0)));
-
-        const here = items();
-        const lvl = level(path);
-        cursor = Math.max(0, Math.min(cursor, here.length - 1));
+        const height = Math.max(5, Math.min(40, this.renderer.height - 6 - (filter !== null ? 1 : 0)));
+        const list = rows();
+        const cursor = cursorIn(list);
+        if (list[cursor]) cursorKey = list[cursor]!.key;
         if (cursor < offset) offset = cursor;
-        if (cursor >= offset + rows) offset = cursor - rows + 1;
-
-        // The parent level, with where you are bold.
-        const parentCol: Seg[][] = [];
-        if (path.length) {
-          const up = level(path.slice(0, -1));
-          if (up === "loading") parentCol.push([dimSeg("  loading…")]);
-          else {
-            const at = up.items.findIndex((i) => i.id === path.at(-1)!.id);
-            const start = Math.max(0, Math.min(at - Math.floor(rows / 2), up.items.length - rows));
-            for (const [n, i] of up.items.slice(start, start + rows).entries()) {
-              const mine = start + n === at;
-              parentCol.push(cell({ text: `  ${plain(i.label)}`, bold: mine, fg: mine ? undefined : theme.dim }, i.tag, pw));
-            }
-          }
-        }
-
-        // The level you're in.
-        const curCol: Seg[][] = here.slice(offset, offset + rows).map((i, n) => {
-          const on = offset + n === cursor;
-          return cell({ text: `${on ? "▶" : " "} ${plain(i.label)}`, fg: on ? theme.focus : i.dim ? theme.dim : undefined, bold: on }, i.tag, cw);
-        });
-        if (lvl === "loading") curCol.push([dimSeg("  loading…")]);
-        else if (lvl.error) curCol.push([{ text: `  ${plain(lvl.error)}`, fg: theme.failure }]);
-        else if (!lvl.items.length) curCol.push([dimSeg(`  ${source.empty ?? "nothing in here"}`)]);
-
-        // A preview of the item under the cursor.
-        const it = here[cursor];
-        let prevCol: Seg[][] = [];
-        const custom = it ? source.preview?.(path, it) : null;
-        if (custom) prevCol = custom.map((r) => fit(r, vw));
-        else if (it?.open) {
-          const below = level([...path, it]);
-          if (below === "loading") prevCol.push([dimSeg("loading…")]);
-          else if (below.error) prevCol.push([{ text: plain(below.error), fg: theme.failure }]);
-          else if (!below.items.length) prevCol.push([dimSeg(source.empty ?? "nothing in here")]);
-          else for (const c of below.items) prevCol.push(cell({ text: plain(c.label), fg: c.dim ? theme.dim : undefined }, c.tag, vw));
-        }
+        if (cursor >= offset + height) offset = cursor - height + 1;
+        offset = Math.max(0, Math.min(offset, Math.max(0, list.length - height)));
 
         const body: Seg[][] = [];
-        const total = lvl === "loading" ? 0 : lvl.items.length;
         if (filter !== null) {
-          const shown = here.length - (source.self?.(path) ? 1 : 0);
-          body.push([{ text: `/${plain(filter)}`, bold: typing, fg: typing ? undefined : theme.dim }, ...(typing ? [{ text: "▏", fg: theme.focus }] : []), dimSeg(`  ${shown} of ${total}`)]);
+          const n = list.filter(isItem).length;
+          body.push([{ text: `/${plain(filter)}`, bold: typing, fg: typing ? undefined : theme.dim }, ...(typing ? [{ text: "▏", fg: theme.focus }] : []), dimSeg(`  ${n} shown`)]);
         }
-        for (let r = 0; r < rows; r++) body.push([...fit(parentCol[r] ?? [], pw), sep, ...fit(curCol[r] ?? [], cw), sep, ...fit(prevCol[r] ?? [], vw)]);
+        for (const [n, r] of list.slice(offset, offset + height).entries()) {
+          const on = offset + n === cursor;
+          const indent = "  ".repeat(r.depth);
+          let segs: Seg[];
+          if (!isItem(r)) segs = [{ text: `${indent}  ${plain(r.note)}`, fg: r.error ? theme.failure : theme.dim }];
+          else {
+            const it = r.item;
+            const open = !!it.open && (expanded.has(r.key) || (!!source.self && r.key === keyOf(root)));
+            const icon = open ? (it.openIcon ?? it.icon) : it.icon;
+            segs = [
+              { text: indent },
+              it.open ? { text: open ? "▼ " : "▶ ", fg: theme.dim } : { text: "  " },
+              ...(icon ? [{ text: `${icon.glyph} `, fg: icon.fg }] : []),
+              { text: plain(it.label), fg: it.dim && !on ? theme.dim : undefined, bold: on },
+            ];
+            if (it.tag) {
+              const used = width_(segs);
+              const t = cut(plain(it.tag), Math.max(0, inner - used - 3));
+              if (t) segs.push({ text: " ".repeat(Math.max(1, inner - used - Bun.stringWidth(t))) }, dimSeg(t));
+            }
+          }
+          const row = fit(segs, inner);
+          body.push(on ? row.map((s) => ({ ...s, bg: theme.quiet })) : row);
+        }
+        const here = list[cursor];
+        const items = list.filter(isItem);
+        this.popup.foot = here && isItem(here) ? `${items.indexOf(here) + 1} of ${items.length}` : "";
         const extra = (o.keys ?? []).map((k): [string, string] => [k.key, typeof k.label === "function" ? k.label() : k.label]);
         this.paint(
           title,
           body,
           typing
             ? keys(["type", "filter"], ["ctrl+n/p", "move"], ["enter", "pick"], ["esc", "to the list"])
-            : keys(["j/k", "move"], ["l", "open"], ["h", "up"], ["enter", "pick"], ["/", "filter"], ...extra, filter ? ["esc", "clear filter"] : ["esc", "back"]),
-          source.where(path),
+            : keys(["j/k", "move"], ["l/h", "open/close"], ["enter", "pick"], ["/", "filter"], ...extra, filter ? ["esc", "clear filter"] : ["esc", "back"]),
+          source.where(here && isItem(here) ? (here.item.id === "." ? root : [...here.path, here.item]) : root),
         );
       };
       const done = (v: R | null) => {
+        this.popup.foot = "";
         this.close();
         done_(v);
       };
-      const into = () => {
-        const it = items()[cursor];
-        if (!it?.open) return false;
-        go([...path, it]);
+      const moveTo = (list: Row[], i: number) => {
+        const r = list[Math.max(0, Math.min(list.length - 1, i))];
+        if (r) cursorKey = r.key;
+      };
+      // Open / close the item under the cursor (the root's own row stays open).
+      const toggle = (r: Row | undefined, want?: boolean) => {
+        if (!r || !isItem(r) || !r.item.open || (source.self && r.key === keyOf(root))) return false;
+        const now = expanded.has(r.key);
+        if (want !== undefined && want === now) return false;
+        if (now) expanded.delete(r.key);
+        else expanded.add(r.key);
         return true;
       };
-      const up = () => {
-        if (!path.length) return false;
-        go(path.slice(0, -1), path.at(-1)!.id);
-        return true;
+      const reroot = (to: TreeItem[], focus?: string) => {
+        // Open the way down to where the root was, so it's still in view under the new root.
+        for (let n = to.length + 1; n <= root.length; n++) expanded.add(keyOf(root.slice(0, n)));
+        root = to;
+        offset = 0;
+        cursorKey = focus ?? keyOf(root);
       };
       handler = {
         draw,
         key: (k) => {
-          const now = items();
-          const jumped = typing ? null : this.jumpTo(k, cursor, now.length);
+          const list = rows();
+          const cursor = cursorIn(list);
+          const here = list[cursor];
+          const jumped = typing ? null : this.jumpTo(k, cursor, list.length);
           if (isEnter(k)) {
-            const it = now[cursor];
-            if (it?.pick) return done(o.pick(path, it));
-            if (!into()) return;
-          } else if (jumped !== null) cursor = jumped;
+            if (here && isItem(here) && here.item.pick) return done(o.pick(here.path, here.item));
+            if (!toggle(here)) return;
+          } else if (jumped !== null) moveTo(list, jumped);
           else if (k.name === "escape") {
             // In the filter: back to the list (the filter stays). In the list: clear the filter, else go back.
             if (typing) {
               typing = false;
               if (!filter) filter = null;
-            } else if (filter) {
-              filter = null;
-              cursor = firstReal();
-            } else return done(null);
-          } else if (k.name === "down" || (k.ctrl && k.name === "n") || (!typing && k.name === "j")) cursor = Math.min(now.length - 1, cursor + 1);
-          else if (k.name === "up" || (k.ctrl && k.name === "p") || (!typing && k.name === "k")) cursor = Math.max(0, cursor - 1);
+            } else if (filter) filter = null;
+            else return done(null);
+          } else if (k.name === "down" || (k.ctrl && k.name === "n") || (!typing && k.name === "j")) moveTo(list, cursor + 1);
+          else if (k.name === "up" || (k.ctrl && k.name === "p") || (!typing && k.name === "k")) moveTo(list, cursor - 1);
           else if (k.name === "right" || (!typing && k.name === "l")) {
-            if (!into()) return;
+            // Open it; once open, step onto its first child.
+            if (!toggle(here, true)) {
+              if (!here || !isItem(here) || !here.item.open) return;
+              moveTo(list, cursor + 1);
+            }
           } else if (k.name === "left" || (!typing && k.name === "h")) {
-            if (!up()) return;
+            // Close it; once closed, step out to its parent; on a top row, move the root up (where the source can).
+            if (!toggle(here, false)) {
+              if (!here) return;
+              const onRoot = !!source.self && here.key === keyOf(root);
+              const parentKey = isItem(here) ? keyOf(here.path) : null;
+              const parentRow = onRoot ? undefined : list.find((r) => r.key === parentKey && isItem(r));
+              if (parentRow) cursorKey = parentRow.key;
+              else {
+                const up = source.parent?.(root);
+                if (!up) return;
+                reroot(up, keyOf(root));
+              }
+            }
           } else if (typing) {
             if (k.name === "backspace") filter = (filter ?? "").slice(0, -1);
             else if (printable(k)) filter = (filter ?? "") + k.sequence;
             else return;
-            cursor = firstReal();
+            cursorKey = null;
           } else if (k.sequence === "/") {
             typing = true;
             filter ??= "";
-          }
-          else {
+          } else {
             const extra = o.keys?.find((x) => x.key === k.sequence);
             if (!extra) return;
-            const act = extra.run(path, now[cursor] ?? null);
+            const item = here && isItem(here) ? here.item : null;
+            const act = extra.run(here && isItem(here) ? here.path : root, item);
             if (!act) return;
             if ("done" in act) return done(act.done);
-            if ("go" in act) go(act.go);
-            if ("refresh" in act) {
-              const id = now[cursor]?.id;
-              cache.clear();
-              cursor = Math.max(0, items().findIndex((i) => i.id === id));
-            }
+            if ("go" in act) reroot(act.go);
+            if ("refresh" in act) cache.clear();
           }
           draw();
         },
         paste: (text) => {
           if (!typing) return;
           filter = (filter ?? "") + text.replace(/\s+/g, " ");
-          cursor = firstReal();
+          cursorKey = null;
           draw();
         },
       };
@@ -536,40 +563,50 @@ export class Modals {
   }
 
   /**
-   * A folder browser on `tree`: folders only, `./` first to pick the folder you're in, repos tagged `git`, and a
-   * preview of the folder under the cursor (its folders, its files dim, and its branch when it's a git repo).
-   * . shows dot folders, ~ goes home, and t (with `allowType`) resolves with "type a path" so a caller can ask for
+   * A folder browser on `tree`: the folder you're in as the top row (enter on it picks it), its folders under it
+   * (repos tagged `git · <branch>`) and its files dim, with icons. h on the top row moves up to its parent.
+   * . shows dot entries, ~ goes home, and t (with `allowType`) resolves with "type a path" so a caller can ask for
    * one that doesn't exist yet.
    */
   browse(title: string, o: { start: string; allowType?: boolean; home?: string }): Promise<BrowseResult | null> {
     const home = o.home ?? homedir();
     let hidden = false;
     const abs = (p: TreeItem[]) => `/${p.map((i) => i.id).join("/")}`;
-    const node = (name: string, repo = false): TreeItem => ({ id: name, label: `${name}/`, tag: repo ? "git" : undefined, open: true, pick: true });
-    const pathOf = (dir: string) => resolve(dir).split("/").filter(Boolean).map((n) => node(n));
+    const dirNode = (name: string, at: string, repo = false): TreeItem => ({
+      id: name,
+      label: name,
+      tag: repo ? `git · ${repoBranch(join(at, name)) ?? "unknown branch"}` : undefined,
+      open: true,
+      pick: true,
+      icon: folderIcon(false),
+      openIcon: folderIcon(true),
+    });
+    const pathOf = (dir: string) => resolve(dir).split("/").filter(Boolean).map((n): TreeItem => ({ id: n, label: n, open: true, pick: true }));
     const source: TreeSource = {
       children: (p) => {
-        const { entries, error } = listDir(abs(p), { hidden, dirsOnly: true });
-        return { items: entries.map((e) => node(e.name, e.repo)), error };
+        const at = abs(p);
+        const { entries, error } = listDir(at, { hidden });
+        return {
+          items: entries.map((e) => (e.dir ? dirNode(e.name, at, e.repo) : { id: e.name, label: e.name, dim: true, icon: fileIcon(e.name) })),
+          error,
+        };
       },
-      self: (p) => ({ id: ".", label: "./", tag: existsSync(join(abs(p), ".git")) ? "this folder · git" : "this folder", pick: true }),
-      empty: "no folders in here",
+      self: (p) => ({
+        id: ".",
+        label: tildify(abs(p), home),
+        tag: existsSync(join(abs(p), ".git")) ? `git · ${repoBranch(abs(p)) ?? "unknown branch"}` : undefined,
+        open: true,
+        pick: true,
+        icon: folderIcon(true),
+      }),
+      parent: (p) => (p.length ? p.slice(0, -1) : null),
+      empty: "empty folder",
       where: (p) => tildify(abs(p), home),
-      preview: (p, it) => {
-        const target = it.id === "." ? abs(p) : join(abs(p), it.id);
-        const rows: Seg[][] = [];
-        if (existsSync(join(target, ".git"))) rows.push([{ text: `git repo · ${plain(repoBranch(target) ?? "unknown branch")}`, fg: theme.focus }], []);
-        const inside = listDir(target, { hidden });
-        if (inside.error) rows.push([dimSeg(inside.error)]);
-        else if (!inside.entries.length) rows.push([dimSeg("empty folder")]);
-        for (const e of inside.entries.slice(0, 60)) rows.push(e.dir ? [{ text: `${plain(e.name)}/` }] : [dimSeg(plain(e.name))]);
-        return rows;
-      },
     };
     const keys: TreeKey<BrowseResult>[] = [
       {
         key: ".",
-        label: () => (hidden ? "hide dot folders" : "dot folders"),
+        label: () => (hidden ? "hide dotfiles" : "dotfiles"),
         run: () => {
           hidden = !hidden;
           return { refresh: true };
@@ -577,9 +614,11 @@ export class Modals {
       },
       { key: "~", label: "home", run: () => ({ go: pathOf(home) }) },
     ];
-    if (o.allowType) keys.push({ key: "t", label: "type a path", run: (p) => ({ done: { kind: "type", dir: abs(p) } }) });
+    // From the folder under the cursor (or the one it's in).
+    if (o.allowType)
+      keys.push({ key: "t", label: "type", run: (p, it) => ({ done: { kind: "type", dir: it?.open && it.id !== "." ? join(abs(p), it.id) : abs(p) } }) });
     return this.tree<BrowseResult>(title, source, {
-      start: pathOf(o.start),
+      root: pathOf(o.start),
       pick: (p, it) => ({ kind: "path", path: it.id === "." ? abs(p) : join(abs(p), it.id) }),
       keys,
     });

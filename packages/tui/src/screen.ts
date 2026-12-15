@@ -39,6 +39,8 @@ import {
   decodeImage,
   dimSeg,
   fitImage,
+  GG_MS,
+  Jumps,
   allowPassthrough,
   type ImageSlot,
   ImageSlots,
@@ -1130,8 +1132,37 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   // ---------- keys ----------
+  // j/k, and the jumps (gg, G, ctrl-d/u): the comments scroll in the card's Comments tab, else the focused list moves
+  // (the cards list when the detail is focused).
+  const moveBy = (d: number) => {
+    if (focus === "project") return;
+    if (focus === "detail" && detailOf === "card" && detailP.tab === 1) return scrollDetail(d);
+    if (focus === "works") followWork = null;
+    (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(d);
+  };
+  const jumps = new Jumps();
+  // A first g waits for a second (gg) before it means go.
+  let goTimer: ReturnType<typeof setTimeout> | null = null;
+  const cancelGo = () => {
+    if (goTimer) clearTimeout(goTimer);
+    goTimer = null;
+  };
   renderer.keyInput.on("keypress", (key: KeyEvent) => {
     if (modals.key(key)) return key.preventDefault();
+    const jump = jumps.of(key);
+    cancelGo();
+    if (jump === "g") {
+      if (detailOf === "work")
+        goTimer = setTimeout(() => {
+          goTimer = null;
+          if (!modals.open && detailOf === "work") void workAction("go");
+        }, GG_MS);
+      return key.preventDefault();
+    }
+    if (jump !== null) {
+      moveBy(jump);
+      return key.preventDefault();
+    }
     // `<` and `>` by what they type (their key name depends on the terminal).
     const k = key.sequence === "<" || key.sequence === ">" ? key.sequence : key.shift && key.name.length === 1 ? key.name.toUpperCase() : key.name;
     let handled = true;
@@ -1170,23 +1201,11 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         break;
       case "j":
       case "down":
-        if (focus === "project") break;
-        if (focus === "detail" && detailOf === "card" && detailP.tab === 1) {
-          scrollDetail(1);
-          break;
-        }
-        if (focus === "works") followWork = null;
-        (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(1);
+        moveBy(1);
         break;
       case "k":
       case "up":
-        if (focus === "project") break;
-        if (focus === "detail" && detailOf === "card" && detailP.tab === 1) {
-          scrollDetail(-1);
-          break;
-        }
-        if (focus === "works") followWork = null;
-        (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(-1);
+        moveBy(-1);
         break;
       // The detail panel's text, from wherever focus is.
       case "J":
@@ -1211,9 +1230,6 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       case "<":
       case ">":
         detailTab(k === ">" ? 1 : -1);
-        break;
-      case "g":
-        if (detailOf === "work") void workAction("go");
         break;
       case "x":
         if (detailOf === "work") void workAction("cancel");

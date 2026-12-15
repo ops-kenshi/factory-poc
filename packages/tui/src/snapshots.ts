@@ -19,7 +19,7 @@ import {
   type SnapshotTag,
   type Work,
 } from "@factory/core";
-import { Bar, dimSeg, keys, Modals, Panel, plain, RowList, type Seg, styled, theme, tildify, timeCell } from "@factory/tui-kit";
+import { Bar, dimSeg, Jumps, keys, Modals, Panel, plain, RowList, type Seg, styled, theme, tildify, timeCell } from "@factory/tui-kit";
 import { BoxRenderable, type CliRenderer, type KeyEvent, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
 
@@ -374,8 +374,15 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
   };
 
   // ---------- keys ----------
+  const jumps = new Jumps();
   renderer.keyInput.on("keypress", (key: KeyEvent) => {
     if (modals.key(key)) return key.preventDefault();
+    // gg, G, ctrl-d/u in the footprints (a first g waits for the second).
+    const jump = jumps.of(key);
+    if (jump !== null) {
+      if (jump !== "g" && focus !== "project") list.move(jump);
+      return key.preventDefault();
+    }
     let handled = true;
     switch (key.name) {
       case "q":

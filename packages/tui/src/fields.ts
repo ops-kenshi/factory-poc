@@ -14,7 +14,8 @@ import {
   WORKTREE_TARGET_MS,
   type WorktreeTry,
 } from "@factory/core";
-import { cut, dimSeg, type Modals, type PickItem, plain, type Seg, theme, type TreeSource } from "@factory/tui-kit";
+import { cut, dimSeg, folderIcon, listIcon, type Modals, type PickItem, plain, type Seg, spaceIcon, theme, type TreeSource, workspaceIcon } from "@factory/tui-kit";
+import { RGBA } from "@opentui/core";
 
 export type Field = { label: string; value: () => string; edit: () => Promise<void> };
 
@@ -91,10 +92,8 @@ export async function choose<T extends string>(m: Modals, title: string, options
 
 // ---------- ClickUp ----------
 
-// Workspace → space → folder. A step with one choice is skipped. Resolves null on esc at the first step.
-// The ClickUp folder, in a tree like the folder browser: workspaces › spaces › folders, the parent level on the
-// left and a preview on the right (a space's folders, a folder's lists). Starts inside the workspace when there's
-// only one.
+// The ClickUp folder, in a tree like lazygit's: workspaces, their spaces (each in its ClickUp colour where it has one),
+// their folders (enter picks one) and each folder's lists under it. The workspace starts open when there's only one.
 export async function browseFolder(m: Modals, client: DaemonClient): Promise<{ teamId: string; folder: SetupFolder } | null> {
   let teams: SetupNode[];
   try {
@@ -107,29 +106,34 @@ export async function browseFolder(m: Modals, client: DaemonClient): Promise<{ t
   const lists = (n: number) => `${n} list${n === 1 ? "" : "s"}`;
   const source: TreeSource = {
     children: async (path) => {
-      if (path.length === 0) return { items: teams.map((t) => ({ id: t.id, label: t.name, open: true })) };
+      if (path.length === 0) return { items: teams.map((t) => ({ id: t.id, label: t.name, open: true, icon: workspaceIcon() })) };
       if (path.length === 1) {
         const spaces = await client.get<SetupNode[]>(`/setup/clickup/teams/${path[0]!.id}/spaces`);
-        return { items: spaces.map((s) => ({ id: s.id, label: s.name, open: true })) };
+        return { items: spaces.map((s) => ({ id: s.id, label: s.name, open: true, icon: spaceIcon(colorOf(s.color)) })) };
       }
-      const found = await client.get<SetupFolder[]>(`/setup/clickup/spaces/${path[1]!.id}/folders`);
-      for (const f of found) folders.set(f.id, f);
-      return { items: found.map((f) => ({ id: f.id, label: f.name, tag: lists(f.lists.length), pick: true })) };
+      if (path.length === 2) {
+        const found = await client.get<SetupFolder[]>(`/setup/clickup/spaces/${path[1]!.id}/folders`);
+        for (const f of found) folders.set(f.id, f);
+        return {
+          items: found.map((f) => ({ id: f.id, label: f.name, tag: lists(f.lists.length), pick: true, open: f.lists.length > 0, icon: folderIcon(false), openIcon: folderIcon(true) })),
+        };
+      }
+      // A folder's lists, to see what's in it (they can't be picked).
+      const f = folders.get(path[2]!.id);
+      return { items: (f?.lists ?? []).map((l) => ({ id: l.id, label: l.name, dim: true, icon: listIcon() })) };
     },
+    empty: "nothing in here",
     where: (path) => (path.length ? path.map((p) => p.label).join(" › ") : "ClickUp"),
-    // A folder's preview is its lists.
-    preview: (path, item) => {
-      if (path.length < 2) return null;
-      const f = folders.get(item.id);
-      if (!f) return null;
-      return f.lists.length ? f.lists.map((l) => [{ text: plain(l.name) }]) : [[dimSeg("no lists in this folder")]];
-    },
   };
-  const start = teams.length === 1 ? [{ id: teams[0]!.id, label: teams[0]!.name, open: true }] : [];
   return m.tree("Which ClickUp folder?", source, {
-    start,
+    expand: teams.length === 1 ? [[{ id: teams[0]!.id, label: teams[0]!.name }]] : [],
     pick: (path, item) => ({ teamId: path[0]!.id, folder: folders.get(item.id)! }),
   });
+}
+
+// A space's colour as ClickUp gives it (`#rrggbb`); anything else is left out.
+function colorOf(hex: string | undefined): RGBA | undefined {
+  return hex && /^#[0-9a-f]{6}$/i.test(hex) ? RGBA.fromHex(hex) : undefined;
 }
 
 export async function loadStatuses(m: Modals, client: DaemonClient, folderId: string, listIds: string[]): Promise<SetupStatuses | null> {

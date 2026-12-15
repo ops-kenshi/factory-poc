@@ -6,6 +6,7 @@ export {
 } from "./text.ts";
 export { Panel, type PanelOptions, type Scrollable } from "./panel.ts";
 export { RowList, type Row, ticker } from "./list.ts";
+export { GG_MS, JUMP_ROWS, Jumps } from "./jump.ts";
 export { OutputLog } from "./log.ts";
 export { Bar } from "./bar.ts";
 export { Popup } from "./popup.ts";

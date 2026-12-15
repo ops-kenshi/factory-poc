@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { listDir, repoBranch, tildify } from "./browse.ts";
+import { Jumps } from "./jump.ts";
 import { ticker } from "./list.ts";
 import { Popup } from "./popup.ts";
 import { cut, dimSeg, keys, plain, type Seg, wrapSegs } from "./text.ts";
@@ -88,6 +89,7 @@ export class Modals {
   // under it.
   private last: { title: string; body: Seg[][]; right?: string } | null = null;
   private held: { title: string; body: Seg[][]; right?: string } | null = null;
+  private jumps = new Jumps();
 
   constructor(
     private renderer: CliRenderer,
@@ -136,6 +138,14 @@ export class Modals {
       this.below.node.borderColor = theme.border;
       this.renderer.requestRender();
     }
+  }
+
+  // gg, G, ctrl-d/u in a list of `length` rows: the cursor's new row (the same one after a first g), or null when `k`
+  // isn't one of them.
+  private jumpTo(k: KeyEvent, cursor: number, length: number): number | null {
+    const d = this.jumps.of(k);
+    if (d === null) return null;
+    return d === "g" ? cursor : Math.max(0, Math.min(length - 1, cursor + d));
   }
 
   /** Give a keypress to the open popup. True when a popup or a flow is open (the screen should ignore the key). */
@@ -274,7 +284,9 @@ export class Modals {
           key: (k) => {
             const list = shown();
             if (isEnter(k)) return list[cursor] ? done(list[cursor]!.value) : undefined;
-            if (k.name === "escape") {
+            const jumped = filter === null ? this.jumpTo(k, cursor, list.length) : null;
+            if (jumped !== null) cursor = jumped;
+            else if (k.name === "escape") {
               if (filter !== null) filter = null;
               else return done(null);
             } else if (k.name === "down" || (filter === null && k.name === "j")) cursor = Math.min(list.length - 1, cursor + 1);
@@ -468,11 +480,13 @@ export class Modals {
         draw,
         key: (k) => {
           const now = items();
+          const jumped = typing ? null : this.jumpTo(k, cursor, now.length);
           if (isEnter(k)) {
             const it = now[cursor];
             if (it?.pick) return done(o.pick(path, it));
             if (!into()) return;
-          } else if (k.name === "escape") {
+          } else if (jumped !== null) cursor = jumped;
+          else if (k.name === "escape") {
             // In the filter: back to the list (the filter stays). In the list: clear the filter, else go back.
             if (typing) {
               typing = false;
@@ -492,9 +506,7 @@ export class Modals {
             else if (printable(k)) filter = (filter ?? "") + k.sequence;
             else return;
             cursor = firstReal();
-          } else if (k.sequence === "g") cursor = 0;
-          else if (k.sequence === "G") cursor = now.length - 1;
-          else if (k.sequence === "/") {
+          } else if (k.sequence === "/") {
             typing = true;
             filter ??= "";
           }
@@ -671,7 +683,9 @@ export class Modals {
         key: (k) => {
           if (isEnter(k)) return done(items.filter((_, i) => on.has(i)).map((i) => i.value));
           if (k.name === "escape") return done(null);
-          if (k.name === "down" || k.name === "j" || (k.ctrl && k.name === "n")) cursor = Math.min(items.length - 1, cursor + 1);
+          const jumped = this.jumpTo(k, cursor, items.length);
+          if (jumped !== null) cursor = jumped;
+          else if (k.name === "down" || k.name === "j" || (k.ctrl && k.name === "n")) cursor = Math.min(items.length - 1, cursor + 1);
           else if (k.name === "up" || k.name === "k" || (k.ctrl && k.name === "p")) cursor = Math.max(0, cursor - 1);
           else if (k.name === "space" || k.sequence === " " || k.sequence === "x") {
             if (on.has(cursor)) on.delete(cursor);

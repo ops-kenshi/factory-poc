@@ -22,7 +22,7 @@ export type PickItem<T> = {
   value: T;
   // Marked ` · current` when the cursor isn't on it.
   current?: boolean;
-  // Marked `❯`: the suggested choice.
+  // The suggested choice: the cursor starts on it (unless another item is current).
   default?: boolean;
 };
 
@@ -255,7 +255,6 @@ export class Modals {
           const on = offset + n === cursor;
           const label = cut(plain(item.label), labelW).padEnd(labelW);
           const row: Seg[] = on ? [{ text: `▶ ${label}`, fg: accent, bold: true }] : [{ text: `  ${label}` }];
-          if (item.default) row.push({ text: " ❯", fg: accent });
           if (item.hint) row.push(dimSeg(`  ${cut(plain(item.hint), this.width - labelW - 12)}`));
           if (item.current && !on) row.push(dimSeg(" · current"));
           body.push(row);

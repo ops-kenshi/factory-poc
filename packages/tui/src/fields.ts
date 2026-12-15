@@ -146,7 +146,7 @@ export async function loadStatuses(m: Modals, client: DaemonClient, folderId: st
 const NONE = "\u0000none";
 
 // Triage first (the statuses factory takes cards in from, several allowed), then the four steps, each mapped to one of
-// the folder's statuses. The guess is marked ❯; you confirm or change each.
+// the folder's statuses. The guess is filled in; you confirm or change each.
 export function statusFields(m: Modals, draft: Settings, s: SetupStatuses): { fields: Field[]; check: () => string | null; note: () => Seg[][] } {
   const total = s.lists.length;
   const triage: Field = {
@@ -199,7 +199,7 @@ export function statusFields(m: Modals, draft: Settings, s: SetupStatuses): { fi
     return both ? `“${both}” is a triage status and a step. Take it out of one.` : null;
   };
   const note = (): Seg[][] => {
-    const lines: Seg[][] = [[dimSeg("A first guess is filled in (❯ in each list). Check every row.")]];
+    const lines: Seg[][] = [[dimSeg("A first guess is filled in. Check every row.")]];
     const partial = STEPS.map((st) => draft.statuses[st]).filter(
       (v) => v && (s.statuses.find((x) => x.status === v)?.lists.length ?? total) < total,
     );

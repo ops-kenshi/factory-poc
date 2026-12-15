@@ -5,6 +5,8 @@ import type { Api, ClickUpStatus, Request } from "task-clickup/src/lib.ts";
 export interface Node {
   id: string;
   name: string;
+  // A space's colour (`#rrggbb`), when ClickUp sends one.
+  color?: string;
 }
 
 export interface FolderNode extends Node {
@@ -32,7 +34,12 @@ export function createHierarchy(request: Request, api: Api) {
     (await request<{ teams: Node[] }>("/team")).teams.map(({ id, name }) => ({ id: String(id), name }));
 
   const spaces = async (teamId: string): Promise<Node[]> =>
-    (await request<{ spaces: Node[] }>(`/team/${teamId}/space?archived=false`)).spaces.map(({ id, name }) => ({ id: String(id), name }));
+    (await request<{ spaces: Node[] }>(`/team/${teamId}/space?archived=false`)).spaces.map(({ id, name, color }) => ({
+      id: String(id),
+      name,
+      // Its colour, where ClickUp sends one.
+      ...(typeof color === "string" && /^#[0-9a-f]{6}$/i.test(color) ? { color } : {}),
+    }));
 
   // Folders come with their lists inline.
   const folders = async (spaceId: string): Promise<FolderNode[]> =>

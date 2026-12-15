@@ -127,6 +127,8 @@ export interface SyncResult {
 export interface SetupNode {
   id: string;
   name: string;
+  // A space's colour in ClickUp (`#rrggbb`), when it has one.
+  color?: string;
 }
 
 export interface SetupFolder extends SetupNode {

@@ -289,3 +289,26 @@ test("docked keeps the last popup in place and opens the flow's popups in the bo
   expect(await frame()).not.toContain("Settings");
   t.renderer.destroy();
 });
+
+test("pick moves with G, gg, ctrl-d and ctrl-u", async () => {
+  const t = await createTestRenderer({ width: 90, height: 30 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  const items = Array.from({ length: 9 }, (_, i) => ({ label: `row ${i}`, value: i }));
+  const after = async (press: () => void) => {
+    const r = m.pick("Rows", items);
+    press();
+    t.mockInput.pressEnter();
+    return r;
+  };
+  expect(await after(() => t.mockInput.pressKey("G", { shift: true }))).toBe(8);
+  expect(await after(() => (t.mockInput.pressKey("G", { shift: true }), t.mockInput.pressKey("g"), t.mockInput.pressKey("g")))).toBe(0);
+  expect(await after(() => t.mockInput.pressKey("d", { ctrl: true }))).toBe(5);
+  expect(await after(() => (t.mockInput.pressKey("d", { ctrl: true }), t.mockInput.pressKey("d", { ctrl: true })))).toBe(8);
+  expect(await after(() => (t.mockInput.pressKey("G", { shift: true }), t.mockInput.pressKey("u", { ctrl: true })))).toBe(3);
+  // One g alone doesn't move.
+  expect(await after(() => (t.mockInput.pressKey("j"), t.mockInput.pressKey("g")))).toBe(1);
+  t.renderer.destroy();
+});

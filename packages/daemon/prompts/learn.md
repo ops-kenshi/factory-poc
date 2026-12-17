@@ -11,6 +11,13 @@ out, while each entry costs every later run time and tokens. Add one only when a
 - An agent wouldn't see it from the code, the README or CLAUDE.md within a minute or two.
 - What you were shown proves it: something failed, was retried or took several tries. Don't guess.
 
+When a work got stuck, question the reason it gives before you write it down. An agent saying "this needs X" isn't proof
+that it does: what failed without X, and was there a simpler way, given how the project really builds and runs? If the
+requirement was an assumption, the lesson is the wrong assumption and the simpler way, not "install X" or "ask a person
+for X". Look first for a way inside the repo's own files, such as a step in the Dockerfile that the compose file uses: a
+person changing their machine or factory's settings is the last resort. Keep the two apart when both are true: a command
+that was refused is a fact, the need for it may not be.
+
 What you can answer with, at most 5 in all:
 - `add`, a new entry:
   - `context`: a fact or a rule for agents, such as "The e2e suite needs `just seed` first".

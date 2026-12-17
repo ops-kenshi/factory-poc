@@ -7,6 +7,8 @@ const answers: Record<string, unknown> = {
   "/projects": [{ id: "p", name: "demo", repoPath: "/demo" }, { id: "q", name: "other", repoPath: "/other" }],
   "/projects/p/cards": [{ id: "c", customId: null, name: "Invoices", status: "to do", dateUpdated: 1, url: "", workNumber: null }],
   "/projects/p/cards/descriptions": {},
+  "/knowledge?project=p": { entries: [], proposed: [] },
+  "/knowledge?project=q": { entries: [], proposed: [] },
 };
 const client = { get: async (path: string) => answers[path] ?? [] } as unknown as DaemonClient;
 

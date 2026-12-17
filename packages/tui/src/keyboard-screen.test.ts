@@ -53,7 +53,7 @@ test("the search stays when esc goes back to the list, and a second esc clears i
   expect(f).toContain("19 of 21");
   f = await s.press("ESCAPE");
   expect(f).not.toContain("/factory");
-  expect(f).toContain("29 of 59");
+  expect(f).toContain("29 of 77");
   await s.press("q");
   expect(s.quits()).toBe(1);
   s.end();

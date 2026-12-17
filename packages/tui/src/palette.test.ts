@@ -12,6 +12,7 @@ const data = (o: Partial<PaletteData> = {}): PaletteData => ({
   works: [work(1, "Login", "pending"), work(2, "Nav", "active"), work(3, "Webhooks", "waiting"), work(4, "Old", "delivered")],
   jobs: [{ id: "j", type: "planning", workId: "w2", state: "leased", payload: {}, attempts: 1, maxAttempts: 2, updatedAt: 99, lastError: null } as unknown as Job],
   snapshots: [{ id: "s", name: "before go", auto: true, createdAt: 3 } as SnapshotTag],
+  knowledge: { entries: [], proposed: [] },
   screens: [{ id: "logs", name: "Logs" }],
   ...o,
 });
@@ -44,4 +45,12 @@ test("a description keeps its lines, with one blank row at most, and its matches
   const lines = described("\nFirst line\n \n\nthe needle here\n", "needle");
   expect(lines.map((l) => l.map((s) => s.text).join(""))).toEqual(["First line", "", "the needle here"]);
   expect(lines[2]!.find((s) => s.bold)?.text).toBe("needle");
+});
+
+test("knowledge is found by its text too, but isn't listed before you search", () => {
+  const entry = { id: "k", title: "Seed first", body: "Run the seed before e2e.", summary: "", kind: "context", projectId: "p", updatedAt: 7, archived: false } as unknown as PaletteData["knowledge"]["entries"][number];
+  const d = data({ knowledge: { entries: [entry], proposed: [] } });
+  expect(titles("before e2e", null, d)).toEqual(["Seed first"]);
+  expect(titles("", "knowledge", d)).toEqual(["Seed first"]);
+  expect(titles("", null, d)).not.toContain("Seed first");
 });

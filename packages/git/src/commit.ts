@@ -35,8 +35,9 @@ export async function diffStat(cwd: string, base: string): Promise<string> {
   return r.ok ? r.out : "";
 }
 
-// Whether the branch differs from `base` (commits or uncommitted changes).
-export async function changedSince(cwd: string, base: string): Promise<boolean> {
+// Whether the branch has commits that change something since it left `base`. Uncommitted files don't count: the ones
+// copied into a worktree are there from the start.
+export async function committedSince(cwd: string, base: string): Promise<boolean> {
   const mb = await git(cwd, "merge-base", base, "HEAD");
-  return !(await git(cwd, "diff", "--quiet", mb.ok ? mb.out : base)).ok || (await git(cwd, "status", "--porcelain")).out !== "";
+  return !(await git(cwd, "diff", "--quiet", mb.ok ? mb.out : base, "HEAD")).ok;
 }

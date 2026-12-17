@@ -167,3 +167,17 @@ test("the event stream replays from a seq, then sends live events", async () => 
   expect(seen[0]).toBe("project.created");
   expect(seen).toContain("card.upserted");
 });
+
+test("a settings change is kept with its values and the reason, and the newest events come first", async () => {
+  const p = await createProject();
+  await api(`/projects/${p.id}/settings?why=faster`, { method: "PATCH", body: JSON.stringify({ sync: { intervalMinutes: 7 } }) });
+  await api(`/projects/${p.id}/settings`, { method: "PATCH", body: JSON.stringify({ sync: { intervalMinutes: 9 } }) });
+  const history = await read<{ payload: unknown }[]>(api(`/projects/${p.id}/settings/history`));
+  expect(history.map((e) => e.payload)).toEqual([
+    { sections: ["sync"], changes: [{ key: "sync.intervalMinutes", before: 7, after: 9 }] },
+    { sections: ["sync"], changes: [{ key: "sync.intervalMinutes", before: 5, after: 7 }], why: "faster" },
+  ]);
+  const last = await read<{ seq: number }[]>(api("/events?last=2"));
+  expect(last).toHaveLength(2);
+  expect(last[0]!.seq).toBe(last[1]!.seq + 1);
+});

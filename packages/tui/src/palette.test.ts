@@ -22,8 +22,8 @@ test("each filter has its own kind; a work's actions are the ones its keys have"
   expect(titles("", "card")).toEqual(["P-1 Faster invoices", "P-2 Export button"]);
   expect(titles("", "job")).toEqual(["Planning · WO-2"]);
   expect(titles("", "snapshot")).toEqual(["before go"]);
-  expect(titles("WO-", "command")).toEqual(expect.arrayContaining(["Go on WO-1 · Login", "Cancel WO-1 · Login", "Attach to WO-2 · Nav", "Cancel WO-2 · Nav", "Retry WO-3 · Webhooks", "Cancel WO-3 · Webhooks"]));
-  expect(titles("WO-", "command")).toHaveLength(6);
+  expect(titles("WO-", "command")).toEqual(expect.arrayContaining(["Go on WO-1 · Login", "Cancel WO-1 · Login", "Attach to WO-2 · Nav", "Cancel WO-2 · Nav", "Retry WO-3 · Webhooks", "Plan again WO-3 · Webhooks", "Cancel WO-3 · Webhooks"]));
+  expect(titles("WO-", "command")).toHaveLength(7);
 });
 
 test("with nothing typed: the latest two of each kind, then screens, projects and commands", () => {

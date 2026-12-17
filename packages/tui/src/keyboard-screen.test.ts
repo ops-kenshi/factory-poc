@@ -50,10 +50,10 @@ test("the search stays when esc goes back to the list, and a second esc clears i
   f = await s.press("/", "ctrl+w", "ESCAPE", "j");
   expect(f).toContain("/factory ");
   // It stayed on what it found, and moved one down.
-  expect(f).toContain("19 of 21");
+  expect(f).toContain("20 of 22");
   f = await s.press("ESCAPE");
   expect(f).not.toContain("/factory");
-  expect(f).toContain("29 of 77");
+  expect(f).toContain("30 of 78");
   await s.press("q");
   expect(s.quits()).toBe(1);
   s.end();

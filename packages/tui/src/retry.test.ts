@@ -72,3 +72,13 @@ test("esc backs out of the retry; choosing none retries as it is", async () => {
   expect(s.sent).toEqual([["/works/w/retry", undefined]]);
   s.end();
 });
+
+test("P plans a stuck work again, with a note; esc backs out", async () => {
+  const s = await open();
+  expect(await s.press("P")).toContain("Plan WO-1 again");
+  await s.press("ESCAPE");
+  expect(s.sent).toEqual([]);
+  await s.press("P", "h", "i", "RETURN");
+  expect(s.sent).toEqual([["/works/w/replan", { note: "hi" }]]);
+  s.end();
+});

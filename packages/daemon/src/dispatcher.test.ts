@@ -50,6 +50,7 @@ function snap(
     job: () => o.job ?? null,
     inLiveWork: () => o.inWork ?? false,
     work: () => o.work ?? null,
+    workJobs: () => o.open ?? [],
     cardStatus: (_p, id) => o.status?.[id] ?? null,
     cardTagged: (_p, id, tag) => (o.tags?.[id] ?? []).includes(tag),
     knowledge: () => [],

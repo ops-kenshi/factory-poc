@@ -368,3 +368,67 @@ test("the test command finds the project's tools first", async () => {
   done(started[2]!);
   await until(() => current().status === "delivered", "delivery");
 });
+
+// The newest run of a stage, once there are `n` of them. Being stuck starts a learn run, which has the one agent slot
+// until it ends.
+async function stageRun(stage: string, n: number): Promise<AgentSpec> {
+  const mine = () => started.filter((s) => s.title.includes(stage));
+  await until(() => {
+    for (const s of started) if (s.title.startsWith("learning") && readExitCode(s.dir) === null) done(s);
+    return mine().length === n;
+  }, `${stage} run ${n}`);
+  return mine().at(-1)!;
+}
+
+test("a stuck work is planned again with what went wrong and your note, as often as needed, then delivered", async () => {
+  const replan = (note?: string) => api(`/works/${work.id}/replan`, { method: "POST", body: JSON.stringify(note === undefined ? {} : { note }) });
+  expect((await replan()).status).toBe(409);
+  const dev = await development();
+  expect((await replan()).status).toBe(409);
+  writeFileSync(noteFile(dev), "BLOCKED: Node 22 isn't installed");
+  done(dev);
+  await until(() => current().status === "waiting", "the work to wait");
+
+  expect((await replan("x".repeat(9_000))).status).toBe(400);
+  expect((await replan("Use the Dockerfile.")).status).toBe(202);
+  const second = await stageRun("planning", 2);
+  expect(current()).toMatchObject({ status: "active", waitingReason: null });
+  expect(current().stages.map((s) => s.state)).toEqual(["running", "pending", "pending", "pending"]);
+  expect(second.prompt).toContain("Blocked: Node 22 isn't installed");
+  expect(second.prompt).toContain("Use the Dockerfile.");
+  expect(second.prompt).toContain("### The last plan\n\nplan");
+  // The old plan's file is gone, so a run that writes none fails instead of passing with it.
+  expect(existsSync(noteFile(second))).toBe(false);
+  writeFileSync(noteFile(second), "plan two");
+  done(second);
+
+  const dev2 = await stageRun("development", 2);
+  expect(dev2.prompt).toContain("plan two");
+  writeFileSync(noteFile(dev2), "BLOCKED: still not");
+  done(dev2);
+  await until(() => current().status === "waiting", "the work to wait again");
+
+  expect((await replan()).status).toBe(202);
+  const third = await stageRun("planning", 3);
+  expect(third.prompt).toContain("Blocked: still not");
+  expect(third.prompt).not.toContain("Use the Dockerfile.");
+  writeFileSync(noteFile(third), "plan three");
+  done(third);
+  const dev3 = await stageRun("development", 3);
+  writeFileSync(join(dev3.cwd, "feature.txt"), "x\n");
+  done(dev3);
+  const tst = await stageRun("testing", 1);
+  writeFileSync(join(tst.cwd, "feature.test.txt"), "ok\n");
+  done(tst);
+  await until(() => current().status === "delivered", "delivery");
+});
+
+test("a run can't control factory or read the daemon's secret, whatever the project allows", async () => {
+  await api(`/projects/${project.id}/settings`, { method: "PATCH", body: JSON.stringify({ agent: { allowBash: ["Bash(*)"] } }) });
+  const dev = await development();
+  for (const spec of [started[0]!, dev]) {
+    const { deny } = (spec.claude.settings as { permissions: { deny: string[] } }).permissions;
+    expect(deny).toContain("Bash(factory *)");
+    expect(deny).toContain(`Read(/${join(home, "state", "daemon.token")})`);
+  }
+});

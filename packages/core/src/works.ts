@@ -58,10 +58,12 @@ export interface Work {
   updatedAt: number;
 }
 
-export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "planning", "development", "testing", "delivery"] as const;
+export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "planning", "development", "testing", "delivery", "learn", "prune"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 // Agent jobs share the AI pool (one at a time by default); the rest run in the shell pool.
-export const AGENT_JOB_TYPES: readonly string[] = ["work-creation", "planning", "development", "testing"];
+export const AGENT_JOB_TYPES: readonly string[] = ["work-creation", "planning", "development", "testing", "learn", "prune"];
+// They look back at finished work: they run when nothing else is queued, and never change a work's state.
+export const KNOWLEDGE_JOB_TYPES: readonly string[] = ["learn", "prune"];
 
 export type JobState = "queued" | "leased" | "waiting" | "succeeded" | "failed" | "cancelled";
 

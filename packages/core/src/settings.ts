@@ -4,7 +4,7 @@
 import { prettifyError, z } from "zod";
 
 // The agent jobs that each get their own model.
-export const AGENT_JOBS = ["work-creation", "planning", "development", "testing"] as const;
+export const AGENT_JOBS = ["work-creation", "planning", "development", "testing", "learn", "prune"] as const;
 export type AgentJob = (typeof AGENT_JOBS)[number];
 
 export const MODELS = ["default", "opus", "sonnet", "haiku", "fable"] as const;
@@ -90,6 +90,8 @@ export const settingsSchema = z.strictObject({
       planning: modelChoice.prefault({}),
       development: modelChoice.prefault({}),
       testing: modelChoice.prefault({}),
+      learn: modelChoice.prefault({}),
+      prune: modelChoice.prefault({}),
     })
     .prefault({}),
   agent: z
@@ -98,6 +100,15 @@ export const settingsSchema = z.strictObject({
       // Extra Bash permission rules for agent runs, e.g. "Bash(just lint *)".
       allowBash: z.array(z.string()).default([]),
       commitTemplate: z.string().default(":sparkles: [{key}] {subject}"),
+    })
+    .prefault({}),
+  // docs/KNOWLEDGE.md. learn: a run after each work, which may add to what's known. prune: one every so often that
+  // clears what's redundant or no longer useful.
+  knowledge: z
+    .object({
+      learn: z.boolean().default(true),
+      prune: z.boolean().default(true),
+      pruneEveryDays: z.number().positive().default(30),
     })
     .prefault({}),
   delivery: z

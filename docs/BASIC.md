@@ -15,6 +15,8 @@ Results of the M0 spikes from the v0 plan, run on 2026-12-10 with Claude Code 2.
 - The Testing gate stays a command the daemon runs itself, outside the sandbox.
 - **Open:** whether the sandbox blocks `git push` and `gh` (its warning says it hides SSH and AWS credentials by default). Test this before M6.
 
+**Changed since, seen on 2026-12-17 with Claude Code 2.1.351:** permission rules are enforced now, with the sandbox still on. In 8 real Development runs, every command needing an approval was refused (`This command requires approval`) and listed in the result's `permission_denials`. `npm --version`, `npm install` and `nvm use` were refused, while `node --version` ran. Factory reads that list (see "Commands a run isn't allowed" in `FEATURES.md`). The daemon's own checks above stay, as this depends on the version. **Open:** whether the sandbox's network rules let `npm install` reach the registry once it's allowed.
+
 ## (b) Prompt on stdin: Verified
 
 `claude -p … < prompt.md` read the whole prompt from stdin in every run. The run script feeds the prompt this way.

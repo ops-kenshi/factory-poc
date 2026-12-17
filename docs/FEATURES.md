@@ -87,6 +87,13 @@ The tabs are **Pending** (queued, running or waiting for a retry) and **Finished
 
 ![Settings](screenshots/settings.png)
 
+### Commands a run isn't allowed
+
+Nobody can approve a command while Claude runs, so one that isn't in the project's rules is refused. When that stops Development, the work waits at once, without a retry, and says what was refused. Planning lists what it can foresee under **Prerequisites** in the plan.
+
+- **`r`** shows the refused commands. The ones you choose are added to **Extra Bash rules** (settings → Commands), then the work is retried. `npm install …` covers any arguments.
+- **Folders first on PATH** (settings → Commands) picks a tool's version, such as `/opt/homebrew/opt/node@24/bin`. Agent runs, the worktree setup and the test command all use it. The version has to be installed.
+
 ## Pickers
 
 The ClickUp folder picker and the folder picker are trees, like lazygit's.

@@ -1,12 +1,12 @@
 // Search (ctrl+p): everything there is to go to or run, in one list. The current project's cards (their descriptions
 // too), works, jobs and snapshots; the projects, the screens, and the commands.
-import type { Card, DaemonClient, Job, Project, SnapshotTag, Work } from "@factory/core";
+import type { Card, DaemonClient, Job, KnowledgeList, Project, SnapshotTag, Work } from "@factory/core";
 import { dimSeg, fuzzy, keymap, marked, Modals, type PaletteRow, pill, plain, queryWords, type Seg, shortDuration, theme, tildify, wordHits } from "@factory/tui-kit";
 import { homedir } from "node:os";
 import { jobTitle } from "./jobs.ts";
 import type { Command, ScreenDef, ScreenId, Session, Target } from "./shell.ts";
 
-export type Kind = "card" | "work" | "job" | "project" | "screen" | "command" | "snapshot";
+export type Kind = "card" | "work" | "job" | "project" | "screen" | "command" | "snapshot" | "knowledge";
 /** The filters, in order. */
 export const FILTERS: { name: string; kind: Kind | null }[] = [
   { name: "All", kind: null },
@@ -17,6 +17,7 @@ export const FILTERS: { name: string; kind: Kind | null }[] = [
   { name: "Screens", kind: "screen" },
   { name: "Commands", kind: "command" },
   { name: "Snapshots", kind: "snapshot" },
+  { name: "Knowledge", kind: "knowledge" },
 ];
 
 export type Action = { open: Target } | { run: Command } | { project: string } | { screen: ScreenId } | { quit: true };
@@ -47,6 +48,7 @@ export type PaletteData = {
   works: Work[];
   jobs: Job[];
   snapshots: SnapshotTag[];
+  knowledge: KnowledgeList;
   screens: Pick<ScreenDef, "id" | "name">[];
 };
 
@@ -132,6 +134,18 @@ export function entries(d: PaletteData): Entry[] {
       action: { open: { kind: "snapshot", id: s.id } },
     });
   }
+  for (const e of d.knowledge.entries) {
+    out.push({
+      id: `knowledge:${e.id}`,
+      kind: "knowledge",
+      title: e.title,
+      state: e.archived ? "archived" : e.preset ? "preset" : e.kind,
+      at: e.updatedAt,
+      text: e.body,
+      meta: [dimSeg(`${e.projectId ? "this project" : "every project"}${e.summary ? ` · ${plain(e.summary)}` : ""}`)],
+      action: { open: { kind: "knowledge", id: e.id } },
+    });
+  }
   return out;
 }
 
@@ -144,7 +158,7 @@ export function find(all: Entry[], query: string, kind: Kind | null): Found[] {
   const list = kind ? all.filter((e) => e.kind === kind) : all;
   const newest = (a: Entry, b: Entry) => (b.at ?? 0) - (a.at ?? 0);
   if (!words.length) {
-    const plainList = list.filter((e) => kind || (!e.ofWork && e.kind !== "snapshot")).map((e) => ({ ...e, hits: [] }));
+    const plainList = list.filter((e) => kind || (!e.ofWork && e.kind !== "snapshot" && e.kind !== "knowledge")).map((e) => ({ ...e, hits: [] }));
     if (kind) return plainList.sort(newest);
     // At first: the latest two of each, then where to go and what to run.
     const recent = (["card", "work", "job"] as const).flatMap((k) => plainList.filter((e) => e.kind === k).sort(newest).slice(0, 2)).sort(newest);
@@ -202,7 +216,7 @@ export type PaletteActions = {
 
 /** Opens at once with the screens and commands; the rest come in as the daemon answers. */
 export async function openPalette(modals: Modals, client: DaemonClient, session: Session, o: PaletteActions): Promise<void> {
-  const data: PaletteData = { projects: [], projectId: session.projectId, cards: [], descriptions: {}, works: [], jobs: [], snapshots: [], screens: o.screens };
+  const data: PaletteData = { projects: [], projectId: session.projectId, cards: [], descriptions: {}, works: [], jobs: [], snapshots: [], knowledge: { entries: [], proposed: [] }, screens: o.screens };
   let all = entries(data);
   let loading = true;
   let error = "";
@@ -215,7 +229,7 @@ export async function openPalette(modals: Modals, client: DaemonClient, session:
     placeholder: "cards, works, jobs, commands…",
     browse: (r) => browse(r.entry.url),
   });
-  const load = async <K extends "projects" | "cards" | "descriptions" | "works" | "jobs" | "snapshots">(key: K, path: string) => {
+  const load = async <K extends "projects" | "cards" | "descriptions" | "works" | "jobs" | "snapshots" | "knowledge">(key: K, path: string) => {
     try {
       data[key] = await client.get<PaletteData[K]>(path);
     } catch (err) {
@@ -230,7 +244,7 @@ export async function openPalette(modals: Modals, client: DaemonClient, session:
     data.projectId ??= data.projects[0]?.id ?? null;
     const p = data.projectId ? `/projects/${data.projectId}` : null;
     if (p)
-      await Promise.all([load("cards", `${p}/cards`), load("descriptions", `${p}/cards/descriptions`), load("works", `${p}/works`), load("jobs", `${p}/jobs?limit=50`), load("snapshots", `${p}/snapshots`)]);
+      await Promise.all([load("cards", `${p}/cards`), load("descriptions", `${p}/cards/descriptions`), load("works", `${p}/works`), load("jobs", `${p}/jobs?limit=50`), load("snapshots", `${p}/snapshots`), load("knowledge", `/knowledge?project=${data.projectId}`)]);
     loading = false;
     palette.refresh();
   })();

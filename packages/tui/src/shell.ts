@@ -7,6 +7,7 @@ import type { DaemonClient, MachineConfig } from "@factory/core";
 import { type Action, type ActionId, ACTIONS, type HelpRow, Keys, Modals, type Mode, MODES, type Place, rowsOf, screenIcon, Sidebar } from "@factory/tui-kit";
 import { BoxRenderable, type CliRenderer, type KeyEvent } from "@opentui/core";
 import { mountKeyboard } from "./keyboard-screen.ts";
+import { mountKnowledge } from "./knowledge-screen.ts";
 import { mountLogs } from "./logs-screen.ts";
 import { openPalette } from "./palette.ts";
 import { mountScreen } from "./screen.ts";
@@ -48,17 +49,18 @@ export type Screen = {
   unmount: () => void;
 };
 
-export type Target = { kind: "card" | "work" | "job" | "snapshot"; id: string };
+export type Target = { kind: "card" | "work" | "job" | "snapshot" | "knowledge"; id: string };
 /** `work`: the work it's for. */
 export type Command = { name: "sync" | "regroup" | "settings" | "add-project" | "go" | "cancel" | "retry" | "attach" | "new-snapshot"; work?: string };
 
-export type ScreenId = "factory" | "snapshots" | "logs" | "status" | "keyboard";
+export type ScreenId = "factory" | "snapshots" | "knowledge" | "logs" | "status" | "keyboard";
 export type ScreenDef = { id: ScreenId; name: string; mount: (c: ScreenContext) => Screen };
 
 /** The sidebar, in order. */
 export const SCREENS: ScreenDef[] = [
   { id: "factory", name: "Factory", mount: mountScreen },
   { id: "snapshots", name: "Snapshots", mount: mountSnapshots },
+  { id: "knowledge", name: "Knowledge", mount: (c) => mountKnowledge(c) },
   { id: "logs", name: "Logs", mount: mountLogs },
   { id: "status", name: "Status", mount: mountStatus },
   { id: "keyboard", name: "Keyboard", mount: (c) => mountKeyboard(c) },
@@ -109,13 +111,13 @@ export function mountShell(
     openPalette(modals, client, session, {
       screens: defs,
       go: (id) => void goTo(id),
-      open: (t) => void goTo(t.kind === "snapshot" ? "snapshots" : "factory")?.open?.(t),
+      open: (t) => void goTo(t.kind === "snapshot" ? "snapshots" : t.kind === "knowledge" ? "knowledge" : "factory")?.open?.(t),
       run: (c) => void goTo(c.name === "new-snapshot" ? "snapshots" : "factory")?.run?.(c),
       project: (id) => {
         session.projectId = id;
         // The others aren't about one project: show it on the main screen.
         const on = defs[active]?.id;
-        if (on === "factory" || on === "snapshots") mounted.get(active)?.screen.shown?.();
+        if (on === "factory" || on === "snapshots" || on === "knowledge") mounted.get(active)?.screen.shown?.();
         else goTo("factory");
       },
       quit: o.onQuit,

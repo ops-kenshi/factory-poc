@@ -1,6 +1,6 @@
 // Everything a key does in the TUI, with the keys it has at first. The Keyboard screen lists these, in this order.
 // `fixed`: keys that always do it too, and can't be taken away.
-export type Place = "Everywhere" | "Moving" | "Factory" | "Snapshots" | "Keyboard" | "Popups" | "Pickers" | "Search" | "Typing" | "Text fields";
+export type Place = "Everywhere" | "Moving" | "Factory" | "Snapshots" | "Knowledge" | "Keyboard" | "Popups" | "Pickers" | "Search" | "Typing" | "Text fields";
 export type Action = { id: string; name: string; place: Place; keys: string[]; fixed?: string[]; /** It can't be left without a key. */ needed?: boolean };
 
 export const ACTIONS = [
@@ -47,6 +47,25 @@ export const ACTIONS = [
   { id: "snapshots.delete", name: "Delete a snapshot", place: "Snapshots", keys: ["d"] },
   { id: "snapshots.projects", name: "Switch project", place: "Snapshots", keys: ["p"] },
 
+  { id: "knowledge.project", name: "Project panel", place: "Knowledge", keys: ["1"] },
+  { id: "knowledge.list", name: "Knowledge panel", place: "Knowledge", keys: ["2"] },
+  { id: "knowledge.history", name: "History panel", place: "Knowledge", keys: ["3"] },
+  { id: "knowledge.detail", name: "Detail panel", place: "Knowledge", keys: ["0", "l"], fixed: ["right"] },
+  { id: "knowledge.left", name: "Back to the lists", place: "Knowledge", keys: ["h"], fixed: ["left"] },
+  { id: "knowledge.tab-prev", name: "Previous tab", place: "Knowledge", keys: ["["] },
+  { id: "knowledge.tab-next", name: "Next tab", place: "Knowledge", keys: ["]"] },
+  { id: "knowledge.detail-down", name: "Scroll the detail down", place: "Knowledge", keys: ["J"] },
+  { id: "knowledge.detail-up", name: "Scroll the detail up", place: "Knowledge", keys: ["K"] },
+  { id: "knowledge.new", name: "New entry", place: "Knowledge", keys: ["n"] },
+  { id: "knowledge.edit", name: "Edit an entry", place: "Knowledge", keys: ["e"] },
+  { id: "knowledge.approve", name: "Approve", place: "Knowledge", keys: ["A"] },
+  { id: "knowledge.archive", name: "Archive or turn down", place: "Knowledge", keys: ["x"] },
+  { id: "knowledge.bring-back", name: "Bring back an archived entry", place: "Knowledge", keys: ["u"] },
+  { id: "knowledge.pin", name: "Pin or unpin an entry", place: "Knowledge", keys: ["t"] },
+  { id: "knowledge.restore", name: "Restore from history", place: "Knowledge", keys: ["r"] },
+  { id: "knowledge.prune", name: "Prune now", place: "Knowledge", keys: ["P"] },
+  { id: "knowledge.projects", name: "Switch project", place: "Knowledge", keys: ["p"] },
+
   { id: "keyboard.filter", name: "Search the keys", place: "Keyboard", keys: ["/"] },
   { id: "keyboard.add", name: "Add a key", place: "Keyboard", keys: ["a"] },
   { id: "keyboard.remove", name: "Remove a key", place: "Keyboard", keys: ["d"] },
@@ -80,6 +99,7 @@ export type ActionId = (typeof ACTIONS)[number]["id"];
 export const MODES = {
   factory: ["Factory", "Moving", "Everywhere"],
   snapshots: ["Snapshots", "Moving", "Everywhere"],
+  knowledge: ["Knowledge", "Moving", "Everywhere"],
   keyboard: ["Keyboard", "Moving", "Everywhere"],
   // Logs and Status: nothing of their own.
   plain: ["Moving", "Everywhere"],

@@ -25,6 +25,7 @@ const FA = {
   list: "",
   industry: "\uf275",
   camera: "\uf030",
+  graduationCap: "\uf19d",
   heartbeat: "\uf21e",
   keyboard: "\uf11c",
 };
@@ -98,5 +99,5 @@ export const spaceIcon = (color?: RGBA): Icon | undefined => on({ glyph: FA.squa
 export const listIcon = (): Icon | undefined => on({ glyph: FA.list, fg: theme.dim });
 
 /** The sidebar's screens. All wide ones, about a cell and a half, so each sits the same in its pill. */
-export const screenIcon = (screen: "factory" | "snapshots" | "logs" | "status" | "keyboard"): Icon | undefined =>
-  on({ glyph: { factory: FA.industry, snapshots: FA.camera, logs: FA.terminal, status: FA.heartbeat, keyboard: FA.keyboard }[screen] });
+export const screenIcon = (screen: "factory" | "snapshots" | "knowledge" | "logs" | "status" | "keyboard"): Icon | undefined =>
+  on({ glyph: { factory: FA.industry, snapshots: FA.camera, knowledge: FA.graduationCap, logs: FA.terminal, status: FA.heartbeat, keyboard: FA.keyboard }[screen] });

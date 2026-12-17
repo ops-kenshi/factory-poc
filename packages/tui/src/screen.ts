@@ -19,6 +19,7 @@ import {
   type Job,
   type Project,
   AGENT_JOB_TYPES,
+  KNOWLEDGE_JOB_TYPES,
   type Run,
   type RunPrompt,
   type Settings,
@@ -148,6 +149,11 @@ function jobResult(j: JobView): string | null {
   if (j.type === "work-creation" && j.state === "succeeded" && typeof s.works === "number") {
     return `${s.works} work${s.works === 1 ? "" : "s"} · ${s.needsHuman ?? 0} need info · ${s.ignored ?? 0} ignored`;
   }
+  if (j.type === "learn" && j.state === "succeeded") {
+    const n = ["added", "edited", "confirmed", "settings"].reduce((sum, k) => sum + Number(s[k] ?? 0), 0);
+    return n ? `${n} learned` : "nothing new";
+  }
+  if (j.type === "prune" && j.state === "succeeded" && typeof s.archived === "number") return `${s.archived} archived · ${s.merged ?? 0} merged · ${s.edited ?? 0} edited`;
   return null;
 }
 // The row's label: the result, else the state when the mark doesn't show it.
@@ -497,7 +503,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   };
 
   const lastRun = () => {
-    const runs = (workView?.jobs ?? []).flatMap((j) => j.runs.map((r) => ({ ...r, type: j.type })));
+    const runs = (workView?.jobs ?? []).filter((j) => !KNOWLEDGE_JOB_TYPES.includes(j.type)).flatMap((j) => j.runs.map((r) => ({ ...r, type: j.type })));
     return runs.sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
   };
 

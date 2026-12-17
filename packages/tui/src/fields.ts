@@ -315,3 +315,17 @@ export function basicsFields(m: Modals, draft: Settings): Field[] {
     }),
   ];
 }
+
+// ---------- knowledge ----------
+
+export const knowledgeFields = (m: Modals, draft: Settings): Field[] => [
+  toggleField("Learn from works", () => draft.knowledge.learn, (v) => (draft.knowledge.learn = v)),
+  toggleField("Prune by itself", () => draft.knowledge.prune, (v) => (draft.knowledge.prune = v)),
+  textField(
+    m,
+    "Prune every (days)",
+    () => String(draft.knowledge.pruneEveryDays),
+    (v) => (draft.knowledge.pruneEveryDays = Number(v)),
+    { validate: (s) => (Number(s) > 0 ? null : "A number of days above 0."), note: [[dimSeg("Archives what's redundant or no longer useful, once there are 10 unpinned entries.")]] },
+  ),
+];

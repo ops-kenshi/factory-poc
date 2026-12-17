@@ -7,6 +7,8 @@ const JOB_NAMES: Record<string, string> = {
   development: "Development",
   testing: "Testing",
   delivery: "Delivery",
+  learn: "Learning",
+  prune: "Pruning",
   worktree: "Worktree",
   "tracker.move": "Move cards",
   "tracker.needs-info": "Needs-info tag",

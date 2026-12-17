@@ -2,7 +2,7 @@
 // (PATCH) when you pick "Save"; esc leaves it unchanged.
 import { type DaemonClient, type Project, type Settings, type SettingsSection, type SetupStatuses, STEPS } from "@factory/core";
 import { dimSeg, type Modals, type PickDetail, plain, theme } from "@factory/tui-kit";
-import { basicsFields, browseFolder, fieldRows, form, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
+import { basicsFields, browseFolder, fieldRows, form, knowledgeFields, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -27,7 +27,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
   };
   const copy = () => structuredClone(current);
 
-  type Row = "clickup" | "statuses" | "worktree" | "models" | "basics" | "token";
+  type Row = "clickup" | "statuses" | "worktree" | "models" | "basics" | "knowledge" | "token";
   let at = 0;
   for (;;) {
     const c = current;
@@ -38,6 +38,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
       worktree: fieldRows(worktreeFields(m, c, client, () => project.repoPath), "Save"),
       models: fieldRows(modelFields(m, c), "Save"),
       basics: fieldRows(basicsFields(m, c), "Save"),
+      knowledge: fieldRows(knowledgeFields(m, c), "Save"),
       token: [[dimSeg("  Kept in the macOS keychain; the TUI never sees it.")]],
     };
     const rows: { label: string; value: Row }[] = [
@@ -46,6 +47,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
       { label: "Worktree", value: "worktree" },
       { label: "Models", value: "models" },
       { label: "Commands", value: "basics" },
+      { label: "Knowledge", value: "knowledge" },
       { label: "ClickUp token", value: "token" },
     ];
     const picked = await m.pick(`Settings · ${project.name}`, rows, {
@@ -92,6 +94,11 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
       case "basics":
         await m.docked(async () => {
           if (await form(m, "Commands", basicsFields(m, draft), { done: "Save" })) await save(draft, ["git", "agent", "sync", "delivery", "triage"]);
+        });
+        break;
+      case "knowledge":
+        await m.docked(async () => {
+          if (await form(m, "Knowledge", knowledgeFields(m, draft), { done: "Save" })) await save(draft, ["knowledge"]);
         });
         break;
       case "token":

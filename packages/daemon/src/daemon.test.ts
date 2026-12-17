@@ -89,6 +89,19 @@ test("a sync stores the folder's cards, then asks only for newer changes", async
   expect(events.filter((e) => e.kind === "card.upserted").map((e) => e.cardId)).toEqual(["a", "b", "c"]);
 });
 
+test("the cards' descriptions come by card id, without the cards that have none", async () => {
+  // Before the project: making one starts a sync.
+  tasks = [
+    { ...task("a", 1_000, "to do"), text_content: " Export the orders. ", description: "other" },
+    { ...task("b", 2_000, "to do"), text_content: "", description: "From the description." },
+    { ...task("c", 3_000, "to do"), text_content: "", description: null },
+  ];
+  const p = await createProject();
+  await api(`/projects/${p.id}/sync`, { method: "POST" });
+  expect(await read<Record<string, string>>(api(`/projects/${p.id}/cards/descriptions`))).toEqual({ a: "Export the orders.", b: "From the description." });
+  expect((await api("/projects/nope/cards/descriptions")).status).toBe(404);
+});
+
 test("a full sync every 6 hours marks the cards that left the folder gone", async () => {
   const p = await createProject();
   await api(`/projects/${p.id}/sync`, { method: "POST" });

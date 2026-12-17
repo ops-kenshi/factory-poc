@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { type Card, defaultSettings, type FactoryEvent, type Job, type Settings, type Work } from "@factory/core";
-import { cardSetKey, rules, type Snapshot } from "./dispatcher.ts";
+import { cardSetKey, PRUNE_CHECK_MS, type PruneScope, rules, type Snapshot } from "./dispatcher.ts";
 
 const event = (kind: string, more: Partial<FactoryEvent> = {}): FactoryEvent => ({
   seq: 7,
@@ -39,7 +39,7 @@ const job = (o: Partial<Job>): Job => ({
 const work = (o: Partial<Work> = {}) => ({ id: "w", projectId: "p", number: 3, status: "active", cards: [], stages: [], ...o }) as Work;
 
 function snap(
-  o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null; status?: Record<string, string>; tags?: Record<string, string[]> } = {},
+  o: { settings?: Settings | null; cards?: Card[]; open?: Job[]; job?: Job | null; inWork?: boolean; work?: Work | null; status?: Record<string, string>; tags?: Record<string, string[]>; scopes?: PruneScope[] } = {},
 ): Snapshot {
   const s = defaultSettings();
   s.statuses["ready for ai"] = "ready for ai";
@@ -52,6 +52,9 @@ function snap(
     work: () => o.work ?? null,
     cardStatus: (_p, id) => o.status?.[id] ?? null,
     cardTagged: (_p, id, tag) => (o.tags?.[id] ?? []).includes(tag),
+    knowledge: () => [],
+    decided: () => [],
+    pruneScopes: () => o.scopes ?? [],
   };
 }
 
@@ -198,4 +201,37 @@ test("a new work whose card has the needs-info tag queues taking it off", () => 
     expect.objectContaining({ kind: "enqueue", job: expect.objectContaining({ type: "tracker.untag", workId: "w", payload: { tag: "needs more info" } }) }),
   ]);
   expect(rules(created, snap({ settings: s, work: w, status: { a: "ready for ai" } }))).toEqual([]);
+});
+
+test("a delivered or stuck work is learned from, once for each, unless the project turned it off", () => {
+  const learned = (kind: string, settings?: Settings) => rules(event(kind, { workId: "w" }), snap({ work: work(), settings }));
+  expect(learned("work.delivered")).toEqual([{ kind: "enqueue", job: expect.objectContaining({ type: "learn", workId: "w", dedupeKey: "learn:w:delivered" }) }]);
+  expect(learned("work.waiting")).toEqual([{ kind: "enqueue", job: expect.objectContaining({ dedupeKey: "learn:w:stuck" }) }]);
+  const off = defaultSettings();
+  off.knowledge.learn = false;
+  expect(learned("work.delivered", off)).toEqual([]);
+});
+
+test("a learn job that fails or is retried leaves its work as it is", () => {
+  const failed = rules(event("run.failed", { jobId: "j" }), snap({ job: job({ type: "learn", workId: "w", attempts: 2 }), work: work() }));
+  expect(failed.map((a) => a.kind)).toEqual(["jobState"]);
+  const retried = rules(event("job.retry_requested", { jobId: "j" }), snap({ job: job({ type: "learn", workId: "w", state: "failed" }), work: work({ status: "waiting" }) }));
+  expect(retried.map((a) => a.kind)).toEqual(["jobState"]);
+});
+
+test("the daily check prunes only the scopes that are due, and sets the next check", () => {
+  const day = 86_400_000;
+  const now = 100 * day;
+  const scope = (o: Partial<PruneScope>): PruneScope => ({ scope: "p", projectId: "p", unpinned: 10, since: now - 30 * day, running: false, ...o });
+  const pruned = (o: Partial<PruneScope>, settings?: Settings) =>
+    rules(event("timer.fired", { payload: { kind: "prune-check" } }), snap({ scopes: [scope(o)], settings }), now).flatMap((a) => (a.kind === "enqueue" ? [a.job.payload!.scope] : []));
+  expect(pruned({})).toEqual(["p"]);
+  expect(pruned({ scope: "global" })).toEqual(["global"]);
+  expect(pruned({ since: now - 29 * day })).toEqual([]);
+  expect(pruned({ unpinned: 9 })).toEqual([]);
+  expect(pruned({ running: true })).toEqual([]);
+  const off = defaultSettings();
+  off.knowledge.prune = false;
+  expect(pruned({}, off)).toEqual([]);
+  expect(rules(event("timer.fired", { payload: { kind: "prune-check" } }), snap(), now)).toEqual([expect.objectContaining({ kind: "timer", fireAt: now + PRUNE_CHECK_MS })]);
 });

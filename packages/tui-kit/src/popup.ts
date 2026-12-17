@@ -3,6 +3,7 @@
 // Its keys are a dim, right-aligned last row inside.
 import { BoxRenderable, type BoxOptions, type CliRenderer, type OptimizedBuffer, TextRenderable } from "@opentui/core";
 import { cutLeft } from "./browse.ts";
+import { drawThumb } from "./panel.ts";
 import { cut, drawSegs, type Seg, styled, wrapSegs } from "./text.ts";
 import { theme } from "./theme.ts";
 
@@ -17,6 +18,13 @@ export class Popup {
   private right = "";
   /** Dim text at the right end of the bottom border, such as where a tree's cursor is (`4 of 309`). */
   foot = "";
+  /** Body rows (from 0) drawn as a line joined to the border, `├────┤`. They must be empty, with no wrapped row above. */
+  rules: number[] = [];
+  /** A block in the border's colour in a body row between two rules, such as the active filter: half blocks take it to both lines. `col`
+   * counts from the text's first column. */
+  joined: { row: number; col: number; width: number } | null = null;
+  /** Body rows that scroll, for the thumb on the right border: `row` is the first one. */
+  scroll: { row: number; top: number; total: number; visible: number } | null = null;
 
   constructor(renderer: CliRenderer, o: Omit<BoxOptions, "border"> = {}) {
     this.node = new BoxRenderable(renderer, {
@@ -82,10 +90,22 @@ export class Popup {
     const { x, y } = this.node;
     const w = this.node.width;
     if (w < 8) return;
+    for (const r of this.rules) if (r + 2 < this.node.height) buf.drawText(`├${"─".repeat(w - 2)}┤`, x, y + 1 + r, this.node.borderColor);
+    if (this.joined) {
+      const { row, col, width } = this.joined;
+      buf.drawText("▄".repeat(width), x + 2 + col, y + row, this.node.borderColor, theme.bg);
+      buf.drawText("▀".repeat(width), x + 2 + col, y + row + 2, this.node.borderColor, theme.bg);
+    }
+    if (this.scroll) {
+      const { row, ...s } = this.scroll;
+      // Compared by value: the box keeps its own copy.
+      const rest = `${this.node.borderColor.toInts()}` === `${theme.border.toInts()}`;
+      drawThumb(buf, x + w - 1, { ...s, y: y + 1 + row, height: s.visible }, rest ? theme.focusDim : this.node.borderColor);
+    }
     const end = x + w - 2;
     const room = w - 4;
     const title = cut(this.title, Math.max(4, this.right ? Math.floor(room * 0.6) : room - 2));
-    const titleEnd = drawSegs(buf, [{ text: ` ${title} `, bold: true }], x + 2, y, end);
+    const titleEnd = title ? drawSegs(buf, [{ text: ` ${title} `, bold: true }], x + 2, y, end) : x + 2;
     if (this.foot) {
       const f = cut(this.foot, room - 2);
       drawSegs(buf, [{ text: f, fg: theme.dim }], end - Bun.stringWidth(f), y + this.node.height - 1, end);

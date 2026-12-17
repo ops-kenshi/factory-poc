@@ -23,6 +23,10 @@ const FA = {
   users: "",
   square: "",
   list: "",
+  industry: "\uf275",
+  camera: "\uf030",
+  heartbeat: "\uf21e",
+  keyboard: "\uf11c",
 };
 // Devicons and Seti glyphs, for the languages where a Nerd Font has a mark of its own.
 const DEV = { python: "", javascript: "", typescript: "", json: "", markdown: "", docker: "" };
@@ -92,3 +96,7 @@ export function fileIcon(name: string): Icon | undefined {
 export const workspaceIcon = (): Icon | undefined => on({ glyph: FA.users, fg: theme.dim });
 export const spaceIcon = (color?: RGBA): Icon | undefined => on({ glyph: FA.square, fg: color ?? theme.dim });
 export const listIcon = (): Icon | undefined => on({ glyph: FA.list, fg: theme.dim });
+
+/** The sidebar's screens. All wide ones, about a cell and a half, so each sits the same in its pill. */
+export const screenIcon = (screen: "factory" | "snapshots" | "logs" | "status" | "keyboard"): Icon | undefined =>
+  on({ glyph: { factory: FA.industry, snapshots: FA.camera, logs: FA.terminal, status: FA.heartbeat, keyboard: FA.keyboard }[screen] });

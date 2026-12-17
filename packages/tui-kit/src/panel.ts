@@ -1,13 +1,21 @@
 // A bordered panel whose border carries its title, its tabs, its scrollbar and its separators
 // (docs/tui-theme.md "Borders"). OpenTUI's Box draws the plain rounded or heavy border. Everything on it is
 // painted afterwards in renderAfter, because a Box title is a single plain string.
-import { BoxRenderable, type BoxOptions, type CliRenderer, type OptimizedBuffer, type Renderable } from "@opentui/core";
+import { BoxRenderable, type BoxOptions, type CliRenderer, type OptimizedBuffer, type Renderable, type RGBA } from "@opentui/core";
 import { drawSegs, type Seg, width } from "./text.ts";
 import { theme } from "./theme.ts";
 
 /** Anything that scrolls and can report where it is: an OutputLog's ScrollBox, a RowList. */
 export interface Scrollable {
   scrollInfo(): { top: number; total: number; visible: number; y: number; height: number } | null;
+}
+
+/** The scroll thumb, `▐` on the border at `x` beside what's in view. Nothing when it all fits. */
+export function drawThumb(buf: OptimizedBuffer, x: number, i: NonNullable<ReturnType<Scrollable["scrollInfo"]>>, color: RGBA) {
+  if (i.total <= i.visible || i.height < 1) return;
+  const len = Math.max(1, Math.round((i.height * i.visible) / i.total));
+  const pos = Math.round(((i.height - len) * Math.min(i.top, i.total - i.visible)) / (i.total - i.visible));
+  for (let n = 0; n < len; n++) buf.drawText("▐", x, i.y + pos + n, color);
 }
 
 export type PanelOptions = {
@@ -128,15 +136,7 @@ export class Panel {
     // Scroll thumbs on the right border, each beside its own rows.
     for (const s of this.scrollables) {
       const i = s.scrollInfo();
-      if (!i || i.total <= i.visible || i.height < 1) continue;
-      const len = Math.max(1, Math.round((i.height * i.visible) / i.total));
-      const span = i.height - len;
-      const pos = Math.round((span * Math.min(i.top, i.total - i.visible)) / (i.total - i.visible));
-      const thumb = this._focused || this._waiting ? color : theme.focusDim;
-      for (let n = 0; n < len; n++) {
-        const row = i.y + pos + n;
-        if (row > y && row < y + h - 1) buf.drawText("▐", right, row, thumb);
-      }
+      if (i) drawThumb(buf, right, i, this._focused || this._waiting ? color : theme.focusDim);
     }
 
     // Footer, bottom right.

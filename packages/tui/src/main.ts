@@ -5,10 +5,10 @@
 //   <alias> restart
 //   <alias> status          is it running, and each project's last sync
 //   <alias> logs [-f]       the daemon's log
-//   <alias> snapshot        what factory changed on ClickUp, with snapshots to restore
+//   <alias> snapshot        the TUI, on its Snapshots screen: what factory changed on ClickUp, with snapshots to restore
 //   <alias>                 the TUI (starts the daemon first if it isn't running)
 import { loadConfig } from "@factory/core";
-import { runSnapshots, runTui } from "./app.ts";
+import { runTui } from "./app.ts";
 import { BOLD, DIM, logs, start, status, stop } from "./service.ts";
 
 const config = loadConfig();
@@ -53,7 +53,7 @@ switch (command) {
     break;
   case "snapshot":
   case "snapshots":
-    code = await runSnapshots(config);
+    code = await runTui(config, "snapshots");
     break;
   case "help":
   case "-h":

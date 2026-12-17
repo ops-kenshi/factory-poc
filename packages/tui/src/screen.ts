@@ -15,10 +15,8 @@ import {
   type Card,
   type CardComment,
   type CommentLine,
-  type DaemonClient,
   type FactoryEvent,
   type Job,
-  type MachineConfig,
   type Project,
   AGENT_JOB_TYPES,
   type Run,
@@ -39,8 +37,10 @@ import {
   decodeImage,
   dimSeg,
   fitImage,
-  GG_MS,
-  Jumps,
+  type ActionId,
+  keymap,
+  rowsOf,
+  askFullKeys,
   allowPassthrough,
   type ImageSlot,
   ImageSlots,
@@ -64,10 +64,12 @@ import {
   timeCell,
   wrapSegs,
 } from "@factory/tui-kit";
-import { BoxRenderable, type CliRenderer, type KeyEvent, type NativeImage, TextRenderable } from "@opentui/core";
+import { BoxRenderable, type KeyEvent, type NativeImage, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
+import { jobName, jobTitle as jobTitleOf, ongoing } from "./jobs.ts";
 import { onboard } from "./onboarding.ts";
 import { editSettings } from "./settings-page.ts";
+import type { Screen, ScreenContext, Target } from "./shell.ts";
 
 type Focus = "project" | "jobs" | "works" | "cards" | "detail";
 // A run with what its end reported (grouping's counts, a stage's commit…).
@@ -114,19 +116,6 @@ const PICTURES_KEPT = 40;
 
 // ---------- jobs ----------
 
-const JOB_NAMES: Record<string, string> = {
-  "work-creation": "Grouping",
-  planning: "Planning",
-  development: "Development",
-  testing: "Testing",
-  delivery: "Delivery",
-  worktree: "Worktree",
-  "tracker.move": "Move cards",
-  "tracker.needs-info": "Needs-info tag",
-  "tracker.untag": "Take off the tag",
-};
-const jobName = (type: string) => JOB_NAMES[type] ?? type;
-const ongoing = (j: Job) => j.state === "queued" || j.state === "leased" || j.state === "waiting";
 const lastRunOf = (j: JobView): RunView | null => [...j.runs].sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
 const JOB_PILL = { queued: "pending", leased: "running", waiting: "waiting", succeeded: "done", failed: "failed", cancelled: "gone" } as const;
 // The Jobs panel's tabs: what's still to finish (queued, running, waiting to retry), and what's done.
@@ -243,7 +232,7 @@ function cardMark(step: Step | null): Row["mark"] {
   }
 }
 
-export function mountScreen(renderer: CliRenderer, client: DaemonClient, config: MachineConfig, o: { cwd: string; onQuit: () => void }) {
+export function mountScreen({ renderer, client, config, parent, session, cwd, quit }: ScreenContext): Screen {
   // ---------- layout ----------
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
@@ -290,7 +279,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   const bar = new Bar(renderer);
   root.add(body);
   root.add(bar.node);
-  renderer.root.add(root);
+  parent.add(root);
   const modals = new Modals(renderer, root);
 
   // ---------- state ----------
@@ -355,7 +344,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       : cardsP.tab === 0
         ? intake().length
           ? `No cards in ${intake().map((s) => `“${s}”`).join(", ")} waiting for a work.`
-          : "Set the “ready for ai” status in settings (,)."
+          : `Set the “ready for ai” status in settings (${keymap.say("factory.settings")}).`
         : cardsP.tab === 1
           ? "No card lacks information."
           : sync?.lastFinishedAt
@@ -382,13 +371,15 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     }
     const tab = WORK_TABS[worksP.tab]!;
     const list = allWorks.filter((w) => tab.statuses.includes(w.status));
+    // Pending: what to do first on top (grouping numbers works in that order). The other tabs: newest first.
+    if (worksP.tab === 0) list.sort((a, b) => a.number - b.number);
     const g = grouping();
     works.empty = !project
       ? "No project yet."
       : g && (g.state === "leased" || g.state === "queued")
         ? "Grouping ready-for-ai cards into works…"
         : worksP.tab === 0
-          ? "No pending works. Ready-for-ai cards are grouped after each sync; R regroups."
+          ? `No pending works. Ready-for-ai cards are grouped after each sync; ${keymap.say("factory.regroup")} regroups.`
           : `No ${tab.name.toLowerCase()} works.`;
     works.setRows(
       list.map((w) => ({
@@ -407,11 +398,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   const workNumber = (id: string | null) => (id ? allWorks.find((w) => w.id === id)?.number : undefined);
-  const jobTitle = (j: JobView) => {
-    const n = workNumber(j.workId);
-    const cards = Array.isArray(j.payload.cards) ? j.payload.cards.length : 0;
-    return `${jobName(j.type)}${n ? ` · WO-${n}` : j.type === "work-creation" && cards ? ` · ${cards} card${cards === 1 ? "" : "s"}` : ""}`;
-  };
+  const jobTitle = (j: JobView) => jobTitleOf(j, workNumber(j.workId));
 
   const renderJobs = () => {
     const open = focus === "jobs";
@@ -489,7 +476,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       }
     }
     lines.push([]);
-    if (claude) lines.push([dimSeg("l, then ] for its Log and Prompt. a attaches to its tmux session while it runs, and for 10 minutes after it ends.")]);
+    if (claude) lines.push([dimSeg(`${keymap.say("factory.detail")}, then ${keymap.say("factory.tab-next")} for its Log and Prompt. ${keymap.say("factory.attach")} attaches to its tmux session while it runs, and for 10 minutes after it ends.`)]);
     if (j.state === "failed") lines.push([dimSeg("r runs it again.")]);
     setDetails(lines);
   };
@@ -522,7 +509,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     }
     if (detailP.tab === 1 || detailP.tab === 2) {
       header.content = styled([{ text: plain(`WO-${w.number} ${w.title}`), bold: true }, dimSeg(detailP.tab === 1 ? `  ${lastRun() ? `${lastRun()!.type} · attempt ${lastRun()!.attempt}` : "no runs yet"}` : "  plan")]);
-      if (detailP.tab === 1) setDetails(logLines.length ? logLines.map((l) => [{ text: plain(l) }]) : [[dimSeg("No output yet. a attaches to the running stage.")]], { tail: true });
+      if (detailP.tab === 1) setDetails(logLines.length ? logLines.map((l) => [{ text: plain(l) }]) : [[dimSeg(`No output yet. ${keymap.say("factory.attach")} attaches to the running stage.`)]], { tail: true });
       else setDetails(planText ? planText.split("\n").map((l) => [{ text: plain(l) }]) : [[dimSeg("No plan yet: Planning writes it.")]]);
       return;
     }
@@ -544,7 +531,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         [],
       );
     }
-    if (w.prUrl) lines.push([dimSeg("PR  "), { text: plain(w.prUrl) }, dimSeg("  (o opens it)")], []);
+    if (w.prUrl) lines.push([dimSeg("PR  "), { text: plain(w.prUrl) }, dimSeg(`  (${keymap.say("factory.open")} opens it)`)], []);
     lines.push([dimSeg("Cards")]);
     for (const wc of w.cards) {
       const c = cardById(wc.cardId);
@@ -555,8 +542,8 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       ]);
     }
     if (w.stages.length) lines.unshift(stageStrip(w.stages), []);
-    if (w.status === "pending") lines.push([], [dimSeg("g starts it: cards to “ai working”, a worktree, Planning → Development → Testing, then a pushed branch and a PR.")]);
-    else if (w.status === "active") lines.push([], [dimSeg("a attaches to the running stage (q, esc or ctrl-c come back). x cancels.")]);
+    if (w.status === "pending") lines.push([], [dimSeg(`${keymap.say("factory.go")} starts it: cards to “ai working”, a worktree, Planning → Development → Testing, then a pushed branch and a PR.`)]);
+    else if (w.status === "active") lines.push([], [dimSeg(`${keymap.say("factory.attach")} attaches to the running stage (q, esc or ctrl-c come back). ${keymap.say("factory.cancel")} cancels.`)]);
     else if (w.status === "waiting") lines.push([], [dimSeg("r retries the failed step. x cancels.")]);
     setDetails(lines);
   };
@@ -579,7 +566,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     if (card && detailP.tab === 1) return renderComments(card);
     if (!card) {
       header.content = styled([dimSeg(project ? "No card selected." : "No project yet.")]);
-      setDetails([project ? [dimSeg("Cards come from the ClickUp folder in settings (,). s syncs now.")] : [dimSeg("Onboarding adds one. p opens the project list.")]]);
+      setDetails([project ? [dimSeg(`Cards come from the ClickUp folder in settings (${keymap.say("factory.settings")}). ${keymap.say("factory.sync")} syncs now.`)] : [dimSeg(`Onboarding adds one. ${keymap.say("factory.projects")} opens the project list.`)]]);
       return;
     }
     const step = stepOf(settings, card.status);
@@ -610,7 +597,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
         ? [[], [{ text: card.triage === "needs_human" ? "Needs info: " : "Ignored: ", fg: theme.waiting, bold: true }, { text: plain(card.triageNote ?? "") }]]
         : []),
       [],
-      [dimSeg(card.triage === "needs_human" ? "Answer on the card in ClickUp; its next change is grouped again. o opens it." : "o opens it in the browser.")],
+      [dimSeg(card.triage === "needs_human" ? `Answer on the card in ClickUp; its next change is grouped again. ${keymap.say("factory.open")} opens it.` : `${keymap.say("factory.open")} opens it in the browser.`)],
     ]);
   };
 
@@ -795,26 +782,27 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     projectLine.content = styled([{ text: plain(project.name), bold: true }, ...(folder ? [dimSeg(" → "), { text: plain(folder) }] : []), dimSeg(`  ${plain(tildify(project.repoPath, homedir()))}`)]);
   };
 
+  const H = (id: ActionId) => keymap.hint(id);
   const renderBar = () => {
     const k: [string, string][] =
       focus === "detail"
-        ? [["h", "back"], ...(detailOf === "card" && detailP.tab === 1 ? [["j/k", "scroll"] as [string, string]] : []), ["[/]", "tab"], ["o", "open"]]
+        ? [[H("factory.left"), "back"], ...(detailOf === "card" && detailP.tab === 1 ? [[keymap.pair("move.down", "move.up"), "scroll"] as [string, string]] : []), [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"], [H("factory.open"), "open"]]
         : focus === "project"
           ? [["enter", "switch project"]]
-          : [["j/k", "move"], ["[/]", "tab"], ...(detailP.tabs.length > 1 ? [["</>", "detail tab"] as [string, string]] : []), ["J/K", "scroll detail"], ["enter", "details"], ["o", "open"]];
+          : [[keymap.pair("move.down", "move.up"), "move"], [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"], ...(detailP.tabs.length > 1 ? [[keymap.pair("factory.detail-tab-prev", "factory.detail-tab-next"), "detail tab"] as [string, string]] : []), [keymap.pair("factory.detail-down", "factory.detail-up"), "scroll detail"], ["enter", "details"], [H("factory.open"), "open"]];
     if (detailOf === "job") {
       const j = selectedJob();
-      if (j?.runs.some((r) => r.tmuxSession)) k.push(["a", "attach"]);
-      if (j?.state === "failed") k.push(["r", "retry"]);
+      if (j?.runs.some((r) => r.tmuxSession)) k.push([H("factory.attach"), "attach"]);
+      if (j?.state === "failed") k.push([H("factory.retry"), "retry"]);
     }
     if (detailOf === "work" && works.selected) {
       const w = allWorks.find((x) => x.id === works.selected!.id);
-      if (w?.status === "pending") k.push(["g", "go"]);
-      if (w?.status === "active") k.push(["a", "attach"]);
-      if (w?.status === "waiting") k.push(["r", "retry"]);
-      if (w && w.status !== "delivered" && w.status !== "cancelled") k.push(["x", "cancel"]);
+      if (w?.status === "pending") k.push([H("factory.go"), "go"]);
+      if (w?.status === "active") k.push([H("factory.attach"), "attach"]);
+      if (w?.status === "waiting") k.push([H("factory.retry"), "retry"]);
+      if (w && w.status !== "delivered" && w.status !== "cancelled") k.push([H("factory.cancel"), "cancel"]);
     }
-    k.push(["s", "sync"], ["R", "regroup"], [",", "settings"], ["p", "projects"], ["q", "quit"]);
+    k.push([H("factory.sync"), "sync"], [H("factory.regroup"), "regroup"], [H("factory.settings"), "settings"], [H("factory.projects"), "projects"], [H("app.screens"), "screens"], [H("app.quit"), "quit"]);
     const state: string[] = [];
     if (project) state.push(project.name);
     if (syncing) state.push("syncing…");
@@ -828,9 +816,9 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       : sync?.lastError
         ? `sync failed: ${sync.lastError}`
         : g?.state === "failed"
-          ? `grouping failed: ${(g.lastError ?? "").split("\n")[0]} (R tries again)`
+          ? `grouping failed: ${(g.lastError ?? "").split("\n")[0]} (${keymap.say("factory.regroup")} tries again)`
           : undefined;
-    bar.set({ error: error ? plain(error) : undefined, keys: keys(...k), state });
+    bar.set({ error: error ? plain(error) : undefined, keys: keys([H("app.search"), "search"], [H("app.help"), "keys"], ...k), state });
   };
 
   const setFocus = (f: Focus) => {
@@ -901,14 +889,18 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     reloadTimer = setTimeout(() => void reload(), 250);
   };
 
+  // The project's lists are in, for what a search opens.
+  const loaded = Promise.withResolvers<void>();
   const useProject = async (p: Project | null) => {
     project = p;
+    session.projectId = p?.id ?? null;
     settings = null;
     allCards = [];
     allWorks = [];
     jobs = [];
     sync = null;
     await reload();
+    if (p) loaded.resolve();
   };
 
   const syncNow = async () => {
@@ -928,7 +920,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   const addProject = async () => {
-    const created = await modals.run(() => onboard(modals, client, { cwd: o.cwd, existing: projects }));
+    const created = await modals.run(() => onboard(modals, client, { cwd, existing: projects }));
     if (!created) return false;
     projects = await client.get<Project[]>("/projects");
     await useProject(projects.find((p) => p.id === created.id) ?? created);
@@ -1022,6 +1014,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     await renderer.suspend();
     Bun.spawnSync(attachArgv(tmux, run.tmuxSession), { stdio: ["inherit", "inherit", "inherit"] });
     await renderer.resume();
+    askFullKeys(renderer);
     void loadJobLog();
   };
 
@@ -1090,6 +1083,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     await renderer.suspend();
     Bun.spawnSync(attachArgv(tmux, run.tmuxSession), { stdio: ["inherit", "inherit", "inherit"] });
     await renderer.resume();
+    askFullKeys(renderer);
     void loadWork();
   };
 
@@ -1102,6 +1096,55 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       note = errText(err);
     }
     renderBar();
+  };
+
+  // Goes to what a search found: its panel, on a tab that has it.
+  const open = async (t: Target) => {
+    await loaded.promise;
+    const known = () => (t.kind === "card" ? allCards : t.kind === "work" ? allWorks : jobs).some((x) => x.id === t.id);
+    if (!known()) await reload();
+    if (!known()) {
+      note = `that ${t.kind} is gone`;
+      return renderBar();
+    }
+    if (t.kind === "card") {
+      if (!shownCards().some((c) => c.id === t.id)) cardsP.setTab(2);
+      renderCards();
+      setFocus("cards");
+      cards.select(t.id);
+    } else if (t.kind === "work") {
+      followWork = null;
+      const status = allWorks.find((w) => w.id === t.id)!.status;
+      worksP.setTab(WORK_TABS.findIndex((x) => x.statuses.includes(status)));
+      renderWorks();
+      setFocus("works");
+      works.select(t.id);
+      void loadWork();
+    } else {
+      jobsP.setTab(ongoing(jobs.find((j) => j.id === t.id)!) ? 0 : 1);
+      renderJobs();
+      setFocus("jobs");
+      jobList.select(t.id);
+    }
+  };
+
+  const openSettings = () => {
+    if (project && !modals.open) void modals.run(() => editSettings(modals, client, project!, { alias: config.alias })).then(reload);
+  };
+
+  // The same as the keys do.
+  const run: Screen["run"] = async (c) => {
+    if (c.name === "add-project") return modals.open ? undefined : void addProject();
+    await loaded.promise;
+    if (c.name === "sync") void syncNow();
+    else if (c.name === "regroup") void regroup();
+    else if (c.name === "settings") openSettings();
+    else if (c.work) {
+      await open({ kind: "work", id: c.work });
+      if (works.selected?.id !== c.work) return;
+      if (c.name === "attach") void attach();
+      else if (c.name === "go" || c.name === "cancel" || c.name === "retry") void workAction(c.name);
+    }
   };
 
   const openCard = () => {
@@ -1134,7 +1177,7 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
   };
 
   // ---------- keys ----------
-  // j/k, and the jumps (gg, G, ctrl-d/u): the comments scroll in the card's Comments tab, else the focused list moves
+  // Moving: the comments scroll in the card's Comments tab, else the focused list moves
   // (the cards list when the detail is focused).
   const moveBy = (d: number) => {
     if (focus === "project") return;
@@ -1142,135 +1185,86 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
     if (focus === "works") followWork = null;
     (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(d);
   };
-  const jumps = new Jumps();
-  // A first g waits for a second (gg) before it means go.
-  let goTimer: ReturnType<typeof setTimeout> | null = null;
-  const cancelGo = () => {
-    if (goTimer) clearTimeout(goTimer);
-    goTimer = null;
+  // A panel's next or previous tab.
+  const panelTab = (d: 1 | -1) => {
+    if (focus === "cards") {
+      cardsP.setTab(cardsP.tab + d);
+      renderCards();
+    } else if (focus === "works") {
+      followWork = null;
+      worksP.setTab(worksP.tab + d);
+      renderWorks();
+      renderDetail();
+    } else if (focus === "jobs") {
+      jobsP.setTab(jobsP.tab + d);
+      renderJobs();
+      renderDetail();
+    } else if (focus === "detail") detailTab(d);
   };
-  renderer.keyInput.on("keypress", (key: KeyEvent) => {
-    if (modals.key(key)) return key.preventDefault();
-    const jump = jumps.of(key);
-    cancelGo();
-    if (jump === "g") {
-      if (detailOf === "work")
-        goTimer = setTimeout(() => {
-          goTimer = null;
-          if (!modals.open && detailOf === "work") void workAction("go");
-        }, GG_MS);
-      return key.preventDefault();
-    }
-    if (jump !== null) {
-      moveBy(jump);
-      return key.preventDefault();
-    }
-    // `<` and `>` by what they type (their key name depends on the terminal).
-    const k = key.sequence === "<" || key.sequence === ">" ? key.sequence : key.shift && key.name.length === 1 ? key.name.toUpperCase() : key.name;
-    let handled = true;
-    switch (k) {
-      case "q":
-        o.onQuit();
-        break;
-      case "1":
-        setFocus("project");
-        break;
-      case "2":
-        setFocus("jobs");
-        break;
-      case "3":
-        setFocus("works");
-        break;
-      case "4":
-        setFocus("cards");
-        break;
-      case "0":
-      case "l":
-      case "right":
-        setFocus("detail");
-        break;
-      case "h":
-      case "left":
-        setFocus(lastLeft);
-        break;
-      case "tab":
-        setFocus(focus === "detail" ? lastLeft : "detail");
-        break;
-      case "return":
-      case "enter":
-        if (focus === "project") void pickProject();
-        else if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected) || (focus === "jobs" && jobList.selected)) setFocus("detail");
-        break;
-      case "j":
-      case "down":
-        moveBy(1);
-        break;
-      case "k":
-      case "up":
-        moveBy(-1);
-        break;
-      // The detail panel's text, from wherever focus is.
-      case "J":
-        scrollDetail(1);
-        break;
-      case "K":
-        scrollDetail(-1);
-        break;
-      case "[":
-      case "]":
-        if (focus === "cards") {
-          cardsP.setTab(cardsP.tab + (k === "]" ? 1 : -1));
-          renderCards();
-        } else if (focus === "works") {
-          followWork = null;
-          worksP.setTab(worksP.tab + (k === "]" ? 1 : -1));
-          renderWorks();
-          renderDetail();
-        } else if (focus === "jobs") {
-          jobsP.setTab(jobsP.tab + (k === "]" ? 1 : -1));
-          renderJobs();
-          renderDetail();
-        } else if (focus === "detail") detailTab(k === "]" ? 1 : -1);
-        break;
-      // The detail's tabs from wherever you are (the left panels use [/] for their own).
-      case "<":
-      case ">":
-        detailTab(k === ">" ? 1 : -1);
-        break;
-      case "x":
+  const act = (id: ActionId) => {
+    const rows = rowsOf(id);
+    if (rows !== null) return moveBy(rows);
+    switch (id) {
+      case "factory.project":
+        return setFocus("project");
+      case "factory.jobs":
+        return setFocus("jobs");
+      case "factory.works":
+        return setFocus("works");
+      case "factory.cards":
+        return setFocus("cards");
+      case "factory.detail":
+        return setFocus("detail");
+      case "factory.left":
+        return setFocus(lastLeft);
+      case "factory.tab-prev":
+        return panelTab(-1);
+      case "factory.tab-next":
+        return panelTab(1);
+      // The detail's tabs and text from wherever you are (the left panels have tabs of their own).
+      case "factory.detail-tab-prev":
+        return detailTab(-1);
+      case "factory.detail-tab-next":
+        return detailTab(1);
+      case "factory.detail-down":
+        return scrollDetail(1);
+      case "factory.detail-up":
+        return scrollDetail(-1);
+      case "factory.go":
+        if (detailOf === "work") void workAction("go");
+        return;
+      case "factory.cancel":
         if (detailOf === "work") void workAction("cancel");
-        break;
-      case "r":
+        return;
+      case "factory.retry":
         if (detailOf === "work") void workAction("retry");
         else if (detailOf === "job") void retryJob();
-        break;
-      case "a":
+        return;
+      case "factory.attach":
         if (detailOf === "work") void attach();
         else if (detailOf === "job") void attachJob();
-        break;
-      case "R":
-        void regroup();
-        break;
-      case "s":
-        void syncNow();
-        break;
-      case "o":
-        openCard();
-        break;
-      case ",":
-        if (project) void modals.run(() => editSettings(modals, client, project!, { alias: config.alias })).then(reload);
-        break;
-      case "p":
-        void pickProject();
-        break;
-      default:
-        handled = false;
+        return;
+      case "factory.regroup":
+        return void regroup();
+      case "factory.sync":
+        return void syncNow();
+      case "factory.open":
+        return openCard();
+      case "factory.settings":
+        return openSettings();
+      case "factory.projects":
+        return void pickProject();
     }
-    if (handled) key.preventDefault();
-  });
-  renderer.keyInput.on("paste", (e: { bytes: Uint8Array }) => {
-    modals.paste(new TextDecoder().decode(e.bytes));
-  });
+  };
+  // The keys that are no action's: a popup's, tab and enter.
+  const onKey = (key: KeyEvent) => {
+    if (modals.key(key)) return;
+    if (key.name === "tab") setFocus(focus === "detail" ? lastLeft : "detail");
+    else if (key.name === "return" || key.name === "enter") {
+      if (focus === "project") void pickProject();
+      else if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected) || (focus === "jobs" && jobList.selected)) setFocus("detail");
+    }
+  };
   cards.onMove = () => {
     if (focus === "cards") detailOf = "card";
     detailScroll = null;
@@ -1306,14 +1300,27 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       if (up) reloadSoon();
     },
   });
+  // The keys in titles, texts and the bar, as they are now.
+  const renderKeys = () => {
+    projectP.key = H("factory.project") || undefined;
+    jobsP.key = H("factory.jobs") || undefined;
+    worksP.key = H("factory.works") || undefined;
+    cardsP.key = H("factory.cards") || undefined;
+    detailP.key = H("factory.detail") || undefined;
+    renderWorks();
+    renderCards();
+    renderBar();
+  };
+  const offKeys = keymap.onChange(renderKeys);
   const barTimer = setInterval(renderBar, 10_000);
   // An open Log tab follows the run.
   const logTimer = setInterval(() => {
+    if (!parent.visible) return;
     if (detailOf === "work" && detailP.tab === 1 && !modals.open) void loadWork();
     if (detailOf === "job" && detailP.tab === 1 && !modals.open) void loadJobLog();
   }, 2_000);
   setFocus("cards");
-  renderCards();
+  renderKeys();
 
   void (async () => {
     try {
@@ -1324,20 +1331,39 @@ export function mountScreen(renderer: CliRenderer, client: DaemonClient, config:
       renderBar();
       return;
     }
-    if (projects.length) return useProject(projects[0]!);
+    if (projects.length) return useProject(projects.find((p) => p.id === session.projectId) ?? projects[0]!);
     // First run: onboarding, on top of the (empty) screen.
-    if (!(await addProject())) o.onQuit();
+    if (!(await addProject())) quit();
   })();
 
-  return () => {
-    follow.abort();
-    kitty?.dispose();
-    clearInterval(barTimer);
-    clearInterval(logTimer);
-    if (reloadTimer) clearTimeout(reloadTimer);
-    if (commentTimer) clearTimeout(commentTimer);
-    jobList.destroy();
-    works.destroy();
-    cards.destroy();
+  return {
+    mode: "factory",
+    fixed: [
+      { keys: ["enter"], name: "Open, or switch project" },
+      { keys: ["tab"], name: "Into the detail panel and back" },
+    ],
+    act,
+    key: onKey,
+    paste: (text) => void modals.paste(text),
+    busy: () => modals.open,
+    open,
+    run,
+    // The project may have been switched in another screen.
+    shown: () => {
+      const p = projects.find((x) => x.id === session.projectId);
+      if (p && p.id !== project?.id) void useProject(p);
+    },
+    unmount: () => {
+      follow.abort();
+      offKeys();
+      kitty?.dispose();
+      clearInterval(barTimer);
+      clearInterval(logTimer);
+      if (reloadTimer) clearTimeout(reloadTimer);
+      if (commentTimer) clearTimeout(commentTimer);
+      jobList.destroy();
+      works.destroy();
+      cards.destroy();
+    },
   };
 }

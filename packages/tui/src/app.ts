@@ -1,15 +1,13 @@
-// The TUIs: what the bare `<alias>` opens (the main screen) and `<alias> snapshot`. The daemon is started first, the
-// same way as `<alias> start`.
-import { daemonClient, type DaemonClient, type MachineConfig } from "@factory/core";
-import { initTheme } from "@factory/tui-kit";
-import { type CliRenderer, createCliRenderer } from "@opentui/core";
-import { mountScreen } from "./screen.ts";
-import { mountSnapshots } from "./snapshots.ts";
+// The TUI: the bare `<alias>` opens it on the main screen, `<alias> snapshot` on Snapshots. The daemon is started
+// first, the same way as `<alias> start`.
+import { daemonClient, type MachineConfig, readConfigFile } from "@factory/core";
+import { askFullKeys, initTheme, keymap } from "@factory/tui-kit";
+import { createCliRenderer } from "@opentui/core";
 import { isStale, start, stop } from "./service.ts";
+import { mountShell, type ScreenId } from "./shell.ts";
 
-type Mount = (renderer: CliRenderer, client: DaemonClient, quit: () => void) => () => void;
-
-async function runScreen(config: MachineConfig, mount: Mount): Promise<number> {
+/** Opens the TUI on one of its screens (the main one by default). */
+export async function runTui(config: MachineConfig, screen: ScreenId = "factory"): Promise<number> {
   const client = daemonClient(config);
   const health = await client.health();
   // A daemon left running from older code (it would answer "not found" to newer routes) is restarted. Runs in tmux
@@ -23,18 +21,14 @@ async function runScreen(config: MachineConfig, mount: Mount): Promise<number> {
   }
   const renderer = await createCliRenderer({ exitOnCtrlC: true });
   await initTheme(renderer);
+  askFullKeys(renderer);
+  keymap.load(readConfigFile().keys);
   let unmount = () => {};
   const quit = () => {
     unmount();
     renderer.destroy();
   };
   const done = new Promise<number>((resolve) => renderer.on("destroy", () => resolve(0)));
-  unmount = mount(renderer, client, quit);
+  unmount = mountShell(renderer, client, config, { cwd: process.cwd(), onQuit: quit, start: screen });
   return done;
 }
-
-export const runTui = (config: MachineConfig) =>
-  runScreen(config, (renderer, client, quit) => mountScreen(renderer, client, config, { cwd: process.cwd(), onQuit: quit }));
-
-export const runSnapshots = (config: MachineConfig) =>
-  runScreen(config, (renderer, client, quit) => mountSnapshots(renderer, client, config, { onQuit: quit }));

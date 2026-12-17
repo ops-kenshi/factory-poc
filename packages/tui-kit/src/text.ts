@@ -115,14 +115,30 @@ export function pill(label: string, color: RGBA): Seg[] {
   return [{ text: "", fg: color }, { text: label, fg: theme.black, bg: color, bold: true }, { text: "", fg: color }];
 }
 
+/** `text` (already plain) with the letters at `at` marked as a search's matches: bold black on yellow. */
+export function marked(text: string, at: number[], style: Omit<Seg, "text"> = {}): Seg[] {
+  const hits = new Set(at);
+  const out: Seg[] = [];
+  let was: boolean | null = null;
+  let i = 0;
+  for (const ch of text) {
+    const hit = hits.has(i);
+    if (hit === was) out.at(-1)!.text += ch;
+    else out.push(hit ? { text: ch, fg: theme.black, bg: theme.yellow, bold: true } : { ...style, text: ch });
+    was = hit;
+    i += ch.length;
+  }
+  return out;
+}
+
 /** A toggle badge: no ON/off word, the background is the state. */
 export function badge(name: string, state: "on" | "off" | "wanted"): Seg {
   if (state === "off") return { text: ` ${name} `, fg: theme.dim };
   return { text: ` ${name} `, fg: theme.black, bg: state === "on" ? theme.lime : theme.waiting, bold: true };
 }
 
-/** `j/k move · enter open`: keys dim, joined by ` · `. */
-export const keys = (...pairs: [string, string][]): Seg[] => [dimSeg(pairs.map(([k, what]) => `${k} ${what}`).join(" · "))];
+/** `j/k move · enter open`: keys dim, joined by ` · `. One without a key is left out. */
+export const keys = (...pairs: [string, string][]): Seg[] => [dimSeg(pairs.filter(([k]) => k).map(([k, what]) => `${k} ${what}`).join(" · "))];
 
 // ---------- the time column and marks (docs/tui-theme.md "Lists") ----------
 

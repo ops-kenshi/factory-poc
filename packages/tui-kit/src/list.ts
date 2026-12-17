@@ -14,6 +14,8 @@ export type Row = {
   /** Extra segs after the title (a host name, a count), dim unless styled. */
   label?: Seg;
   mark?: Seg | ((tick: number) => Seg);
+  /** A table's row: these in place of the title and label, each cut to its width. The last one gets what's left. */
+  cells?: { text: Seg[]; width: number }[];
 };
 
 const at = <T,>(v: T | ((n: number) => T) | undefined): T | undefined => (typeof v === "function" ? (v as (n: number) => T)(ticker.n) : v);
@@ -169,6 +171,16 @@ export class RowList implements Scrollable {
       // room), and is cut with `…` to fit.
       const title = plain(r.title).replace(/[\n\t]/g, " ");
       const room = Math.max(0, markX - 1 - cx);
+      const mark = at(r.mark);
+      if (mark) drawSegs(buf, [mark], markX, row, markX + 1, bg);
+      if (r.cells) {
+        r.cells.forEach((c, n) => {
+          const to = n === r.cells!.length - 1 ? markX - 1 : Math.min(markX - 1, cx + c.width);
+          if (cx < to) drawSegs(buf, c.text, cx, row, to, bg);
+          cx += c.width + 2;
+        });
+        continue;
+      }
       const titleW = Bun.stringWidth(title);
       const labelText = r.label ? plain(r.label.text) : "";
       const labelRoom = labelText ? Math.max(0, room - Math.min(titleW, Math.max(10, Math.ceil(room / 2))) - 2) : 0;
@@ -177,8 +189,6 @@ export class RowList implements Scrollable {
       const titleRoom = Math.max(0, room - labelW);
       drawSegs(buf, [{ text: this.titleText(title, titleRoom, cur && this._focused) }], cx, row, cx + titleRoom, bg);
       if (labelW) drawSegs(buf, label, markX - 1 - labelW, row, markX - 1, bg);
-      const mark = at(r.mark);
-      if (mark) drawSegs(buf, [mark], markX, row, markX + 1, bg);
     }
   }
 

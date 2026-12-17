@@ -7,10 +7,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { listDir, repoBranch, tildify } from "./browse.ts";
 import { fileIcon, folderIcon, type Icon } from "./icons.ts";
-import { Jumps } from "./jump.ts";
+import type { ActionId, Mode } from "./actions.ts";
+import { queryWords, wordHits } from "./fuzzy.ts";
+import { JUMP_ROWS, keymap, Keys, rowsOf, showKey, strokeOf, unusable } from "./keymap.ts";
 import { ticker } from "./list.ts";
 import { Popup } from "./popup.ts";
-import { cut, dimSeg, keys, plain, type Seg, width as width_, wrapSegs } from "./text.ts";
+import { cut, dimSeg, keys, marked, pill, plain, type Seg, width as width_, wrapSegs } from "./text.ts";
 import { theme } from "./theme.ts";
 
 // What the box under a pick list shows for the item under the cursor.
@@ -48,13 +50,26 @@ export interface TreeSource {
 }
 // A key of the caller's own: resolve with a value, go somewhere, or reload (after a change such as showing hidden).
 export type TreeKey<R> = {
-  key: string;
+  key: ActionId;
   label: string | (() => string);
   run: (path: TreeItem[], item: TreeItem | null) => { done: R } | { go: TreeItem[] } | { refresh: true } | null;
 };
 
 // What the folder browser resolves with: a folder, or "type a path" from the folder it was in.
 export type BrowseResult = { kind: "path"; path: string } | { kind: "type"; dir: string };
+
+// A result in a palette. `at`: the title's letters the search matched. `label` and `time` are dim, at the row's right.
+export type PaletteRow = { id: string; title: string; at?: number[]; label?: string; time?: string; detail?: PickDetail };
+export interface PaletteSource<R extends PaletteRow> {
+  // The filters; the first is on at first.
+  filters: string[];
+  // The results for what's typed under a filter, best first.
+  search(query: string, filter: number): R[];
+  // Said at the end of the list: still loading, or what failed.
+  note?(): Seg | null;
+}
+// An open palette. `refresh` searches again, when the source has more.
+export type Palette<R> = { picked: Promise<R | null>; refresh: () => void };
 
 // Pads or cuts a row of segments to exactly `w` columns.
 function fit(row: Seg[], w: number): Seg[] {
@@ -69,11 +84,17 @@ function fit(row: Seg[], w: number): Seg[] {
   if (used < w) out.push({ text: " ".repeat(w - used) });
   return out;
 }
-type Handler = { key: (k: KeyEvent) => void; paste?: (text: string) => void; draw: () => void };
+/** A key in the help. `id`: the action it does, whose keys are looked up; without one, `keys` always do it. */
+export type HelpRow = { id: ActionId; name: string; fixed?: readonly string[] } | { keys: string[]; name: string };
+export type HelpSection = { name: string; rows: HelpRow[] };
+
+// `mode`: whose keys work, for `key` to be given the action. It gives every press; `id` is null when it's no action.
+type Handler = { mode?: () => Mode; key: (k: KeyEvent, id: ActionId | null) => void; paste?: (text: string) => void; draw: () => void };
 
 const SPIN = ["|", "/", "-", "\\"];
 const ROWS = 12;
 
+const lessWord = (s: string) => s.replace(/\S*\s*$/, "");
 const isEnter = (k: KeyEvent) => k.name === "return" || k.name === "enter";
 const printable = (k: KeyEvent) => !k.ctrl && !k.meta && k.sequence.length === 1 && k.sequence >= " " && k.sequence !== "\x7f";
 
@@ -91,11 +112,14 @@ export class Modals {
   // under it.
   private last: { title: string; body: Seg[][]; right?: string } | null = null;
   private held: { title: string; body: Seg[][]; right?: string } | null = null;
-  private jumps = new Jumps();
+  private keys = new Keys((id) => {
+    if (this.active && this.pressed) this.active.key(this.pressed, id);
+  });
+  private pressed: KeyEvent | null = null;
 
   constructor(
     private renderer: CliRenderer,
-    parent: BoxRenderable,
+    private parent: BoxRenderable,
     readonly width = 72,
   ) {
     this.boxWidth = width;
@@ -142,18 +166,19 @@ export class Modals {
     }
   }
 
-  // gg, G, ctrl-d/u in a list of `length` rows: the cursor's new row (the same one after a first g), or null when `k`
-  // isn't one of them.
-  private jumpTo(k: KeyEvent, cursor: number, length: number): number | null {
-    const d = this.jumps.of(k);
-    if (d === null) return null;
-    return d === "g" ? cursor : Math.max(0, Math.min(length - 1, cursor + d));
+  // The cursor's new row in a list of `length` rows, or null when the action doesn't move it.
+  private jumpTo(id: ActionId | null, cursor: number, length: number): number | null {
+    const d = rowsOf(id);
+    return d === null ? null : Math.max(0, Math.min(length - 1, cursor + d));
   }
 
   /** Give a keypress to the open popup. True when a popup or a flow is open (the screen should ignore the key). */
   key(k: KeyEvent): boolean {
     if (!this.active) return this.flows > 0;
-    this.active.key(k);
+    const mode = this.active.mode?.();
+    const id = mode ? this.keys.press(mode, k) : null;
+    this.pressed = k;
+    if (id !== "waiting") this.active.key(k, id);
     return true;
   }
 
@@ -177,6 +202,7 @@ export class Modals {
 
   private close(): void {
     this.active = null;
+    this.keys.forget();
     this.offTick?.();
     this.offTick = null;
     this.below.visible = false;
@@ -216,8 +242,13 @@ export class Modals {
     this.place(height, below);
   }
 
+  // The columns the popup has: the terminal's, less what's left of its parent (the sidebar's rail).
+  private get columns(): number {
+    return this.renderer.width - this.parent.x;
+  }
+
   private place(height: number, below: number): void {
-    const left = Math.max(0, Math.floor((this.renderer.width - this.boxWidth) / 2));
+    const left = Math.max(0, Math.floor((this.columns - this.boxWidth) / 2));
     // Placed by its own height (a third of the way down, as every popup), so it stays put while the detail box under
     // it changes height from row to row; moved up only when that box wouldn't fit below.
     const top = Math.max(0, Math.min(Math.floor((this.renderer.height - height) / 3), this.renderer.height - height - below));
@@ -267,10 +298,10 @@ export class Modals {
           title,
           body,
           filter !== null
-            ? keys(["type", "filter"], ["enter", "pick"], ["esc", "clear"])
+            ? keys(["type", "filter"], [keymap.pair("typing.next", "typing.prev"), "move"], ["enter", "pick"], ["esc", "clear"])
             : o.filter === false
-              ? keys(["j/k", "move"], ["enter", o.enter ?? "pick"], ["esc", o.cancel ?? "back"])
-              : keys(["j/k", "move"], ["/", "filter"], ["enter", o.enter ?? "pick"], ["esc", o.cancel ?? "back"]),
+              ? keys([keymap.pair("move.down", "move.up"), "move"], ["enter", o.enter ?? "pick"], ["esc", o.cancel ?? "back"])
+              : keys([keymap.pair("move.down", "move.up"), "move"], [keymap.hint("popup.filter"), "filter"], ["enter", o.enter ?? "pick"], ["esc", o.cancel ?? "back"]),
           undefined,
           here && o.detail ? o.detail(here) : null,
         );
@@ -282,17 +313,17 @@ export class Modals {
       this.show(
         {
           draw,
-          key: (k) => {
+          mode: () => (filter === null ? "popup" : "typing"),
+          key: (k, id) => {
             const list = shown();
             if (isEnter(k)) return list[cursor] ? done(list[cursor]!.value) : undefined;
-            const jumped = filter === null ? this.jumpTo(k, cursor, list.length) : null;
+            const jumped = this.jumpTo(id, cursor, list.length);
             if (jumped !== null) cursor = jumped;
             else if (k.name === "escape") {
               if (filter !== null) filter = null;
               else return done(null);
-            } else if (k.name === "down" || (filter === null && k.name === "j")) cursor = Math.min(list.length - 1, cursor + 1);
-            else if (k.name === "up" || (filter === null && k.name === "k")) cursor = Math.max(0, cursor - 1);
-            else if (filter === null && k.sequence === "/" && o.filter !== false) filter = "";
+            } else if (id === "popup.filter" && o.filter !== false) filter = "";
+            else if (filter !== null && id === "typing.delete-word") filter = lessWord(filter);
             else if (filter !== null && k.name === "backspace") filter = filter.slice(0, -1);
             else if (filter !== null && printable(k)) {
               filter += k.sequence;
@@ -412,7 +443,7 @@ export class Modals {
       };
 
       const draw = () => {
-        const width = Math.max(60, Math.min(this.renderer.width - 4, 110));
+        const width = Math.max(60, Math.min(this.columns - 4, 110));
         this.boxWidth = width;
         this.popup.resize(width);
         const inner = width - 4;
@@ -456,13 +487,13 @@ export class Modals {
         const here = list[cursor];
         const items = list.filter(isItem);
         this.popup.foot = here && isItem(here) ? `${items.indexOf(here) + 1} of ${items.length}` : "";
-        const extra = (o.keys ?? []).map((k): [string, string] => [k.key, typeof k.label === "function" ? k.label() : k.label]);
+        const extra = (o.keys ?? []).map((k): [string, string] => [keymap.hint(k.key), typeof k.label === "function" ? k.label() : k.label]);
         this.paint(
           title,
           body,
           typing
-            ? keys(["type", "filter"], ["ctrl+n/p", "move"], ["enter", "pick"], ["esc", "to the list"])
-            : keys(["j/k", "move"], ["l/h", "open/close"], ["enter", "pick"], ["/", "filter"], ...extra, filter ? ["esc", "clear filter"] : ["esc", "back"]),
+            ? keys(["type", "filter"], [keymap.pair("typing.next", "typing.prev"), "move"], ["enter", "pick"], ["esc", "to the list"])
+            : keys([keymap.pair("move.down", "move.up"), "move"], [keymap.pair("picker.open", "picker.close"), "open/close"], ["enter", "pick"], [keymap.hint("picker.filter"), "filter"], ...extra, filter ? ["esc", "clear filter"] : ["esc", "back"]),
           source.where(here && isItem(here) ? (here.item.id === "." ? root : [...here.path, here.item]) : root),
         );
       };
@@ -493,11 +524,12 @@ export class Modals {
       };
       handler = {
         draw,
-        key: (k) => {
+        mode: () => (typing ? "typing" : "picker"),
+        key: (k, id) => {
           const list = rows();
           const cursor = cursorIn(list);
           const here = list[cursor];
-          const jumped = typing ? null : this.jumpTo(k, cursor, list.length);
+          const jumped = this.jumpTo(id, cursor, list.length);
           if (isEnter(k)) {
             if (here && isItem(here) && here.item.pick) return done(o.pick(here.path, here.item));
             if (!toggle(here)) return;
@@ -509,15 +541,13 @@ export class Modals {
               if (!filter) filter = null;
             } else if (filter) filter = null;
             else return done(null);
-          } else if (k.name === "down" || (k.ctrl && k.name === "n") || (!typing && k.name === "j")) moveTo(list, cursor + 1);
-          else if (k.name === "up" || (k.ctrl && k.name === "p") || (!typing && k.name === "k")) moveTo(list, cursor - 1);
-          else if (k.name === "right" || (!typing && k.name === "l")) {
+          } else if (id === "picker.open" || (typing && k.name === "right")) {
             // Open it; once open, step onto its first child.
             if (!toggle(here, true)) {
               if (!here || !isItem(here) || !here.item.open) return;
               moveTo(list, cursor + 1);
             }
-          } else if (k.name === "left" || (!typing && k.name === "h")) {
+          } else if (id === "picker.close" || (typing && k.name === "left")) {
             // Close it; once closed, step out to its parent; on a top row, move the root up (where the source can).
             if (!toggle(here, false)) {
               if (!here) return;
@@ -532,15 +562,16 @@ export class Modals {
               }
             }
           } else if (typing) {
-            if (k.name === "backspace") filter = (filter ?? "").slice(0, -1);
+            if (id === "typing.delete-word") filter = lessWord(filter ?? "");
+            else if (k.name === "backspace") filter = (filter ?? "").slice(0, -1);
             else if (printable(k)) filter = (filter ?? "") + k.sequence;
             else return;
             cursorKey = null;
-          } else if (k.sequence === "/") {
+          } else if (id === "picker.filter") {
             typing = true;
             filter ??= "";
           } else {
-            const extra = o.keys?.find((x) => x.key === k.sequence);
+            const extra = o.keys?.find((x) => x.key === id);
             if (!extra) return;
             const item = here && isItem(here) ? here.item : null;
             const act = extra.run(here && isItem(here) ? here.path : root, item);
@@ -605,22 +636,291 @@ export class Modals {
     };
     const keys: TreeKey<BrowseResult>[] = [
       {
-        key: ".",
+        key: "picker.dotfiles",
         label: () => (hidden ? "hide dotfiles" : "dotfiles"),
         run: () => {
           hidden = !hidden;
           return { refresh: true };
         },
       },
-      { key: "~", label: "home", run: () => ({ go: pathOf(home) }) },
+      { key: "picker.home", label: "home", run: () => ({ go: pathOf(home) }) },
     ];
     // From the folder under the cursor (or the one it's in).
     if (o.allowType)
-      keys.push({ key: "t", label: "type", run: (p, it) => ({ done: { kind: "type", dir: it?.open && it.id !== "." ? join(abs(p), it.id) : abs(p) } }) });
+      keys.push({ key: "picker.type", label: "type", run: (p, it) => ({ done: { kind: "type", dir: it?.open && it.id !== "." ? join(abs(p), it.id) : abs(p) } }) });
     return this.tree<BrowseResult>(title, source, {
       root: pathOf(o.start),
       pick: (p, it) => ({ kind: "path", path: it.id === "." ? abs(p) : join(abs(p), it.id) }),
       keys,
+    });
+  }
+
+  /**
+   * A command palette: a search box, the filters in a row under it, and the results, with the detail of the one under
+   * the cursor in the box below. The search box always has the keys: ctrl+n/p move in the results, ←/→ (or shift+tab,
+   * tab) switch the filter, ctrl+d/u scroll the detail, which starts at the first match. Both boxes keep their height while you type. `browse`: ctrl+o on a result.
+   */
+  palette<R extends PaletteRow>(title: string, source: PaletteSource<R>, o: { right?: string; placeholder?: string; browse?: (row: R) => void } = {}): Palette<R> {
+    let refresh = () => {};
+    const picked = new Promise<R | null>((resolve) => {
+      let query = "";
+      let filter = 0;
+      let rows = source.search(query, filter);
+      let cursor = 0;
+      let offset = 0;
+      // The detail's first row in view, and what for: another result or search starts over.
+      let top = 0;
+      let topOf = "";
+      const DETAIL = 5;
+      const draw = () => {
+        const width = Math.max(40, Math.min(this.columns - 2, 100));
+        this.boxWidth = width;
+        this.popup.resize(width);
+        const inner = width - 4;
+        // Around the list: the borders, the search box, the filters between two lines, the keys. The detail box goes when the
+        // terminal is short.
+        const detail = this.renderer.height >= 22;
+        const height = Math.max(3, Math.min(12, this.renderer.height - 8 - (detail ? DETAIL + 2 : 0)));
+        // The last row says what's going on, when something is.
+        const note = source.note?.() ?? null;
+        const shown = note ? height - 1 : height;
+        if (cursor < offset) offset = cursor;
+        if (cursor >= offset + shown) offset = cursor - shown + 1;
+
+        const typed = Bun.stringWidth(query) > inner - 4 ? `…${query.slice(-(inner - 5))}` : query;
+        const body: Seg[][] = [
+          query ? [{ text: "› " }, { text: plain(typed), bold: true }, { text: "▏", fg: theme.focus }] : [{ text: "› " }, { text: "▏", fg: theme.focus }, dimSeg(o.placeholder ?? "")],
+        ];
+        body.push([]);
+        // The filters from the first one on, or from further when the active one wouldn't fit.
+        const names = source.filters.map((f, i): Seg => (i === filter ? { text: ` ${f} `, fg: theme.black, bg: theme.focus, bold: true } : dimSeg(` ${f} `)));
+        let first = 0;
+        while (first < filter && width_(names.slice(first, filter + 1)) > inner) first++;
+        body.push(fit(names.slice(first), inner), []);
+        this.popup.rules = [1, 3];
+        this.popup.joined = { row: 2, col: width_(names.slice(first, filter)), width: width_([names[filter]!]) };
+        this.popup.scroll = { row: 4, top: offset, total: rows.length, visible: shown };
+        for (let n = 0; n < shown; n++) {
+          const r = rows[offset + n];
+          if (!r) {
+            body.push(n === 0 && !note ? [dimSeg(" nothing matches")] : []);
+            continue;
+          }
+          const right = `${cut(plain(r.label ?? ""), Math.floor(inner / 3))}${r.time === undefined ? "" : r.time.padStart(5)}`;
+          const room = inner - Bun.stringWidth(right) - 3;
+          const name = plain(r.title).replace(/[\n\t]/g, " ");
+          const row = [{ text: " " }, ...fit(marked(cut(name, room), r.at ?? []), room), { text: "  " }, dimSeg(right)];
+          body.push(offset + n === cursor ? row.map((s) => ({ ...s, bg: s.bg ?? theme.quiet })) : row);
+        }
+        if (note) body.push(fit([{ text: " " }, note], inner));
+        this.popup.foot = rows.length ? `${cursor + 1} of ${rows.length}` : "";
+        const here = rows[cursor];
+        // The same height whatever the result has to say.
+        const lines = here?.detail?.rows.flatMap((l) => wrapSegs(l, inner)) ?? [];
+        if (topOf !== `${here?.id}\n${query}`) {
+          topOf = `${here?.id}\n${query}`;
+          // Where the first match is, when that's further down, with the row before it.
+          const match = lines.findIndex((l) => l.some((s) => s.bg === theme.yellow));
+          top = match >= DETAIL ? match - 1 : 0;
+        }
+        top = Math.max(0, Math.min(top, lines.length - DETAIL));
+        this.below.scroll = { row: 0, top, total: lines.length, visible: DETAIL };
+        const said = lines.slice(top, top + DETAIL);
+        while (said.length < DETAIL) said.push([]);
+        this.paint(
+          title,
+          body,
+          inner >= 90
+            ? keys([keymap.pair("typing.next", "typing.prev"), "move"], ["←/→", "filter"], [keymap.pair("search.scroll-down", "search.scroll-up"), "scroll"], ["enter", "open"], [keymap.hint("search.browser"), "in browser"], ["esc", "close"])
+            : keys([keymap.pair("typing.next", "typing.prev"), "move"], ["←/→", "filter"], ["enter", "open"]),
+          o.right,
+          detail ? { title: plain(here?.detail?.title ?? ""), rows: said } : null,
+        );
+      };
+      const search = () => {
+        rows = source.search(query, filter);
+        cursor = 0;
+        offset = 0;
+        draw();
+      };
+      const move = (d: number) => {
+        cursor = Math.max(0, Math.min(rows.length - 1, cursor + d));
+        draw();
+      };
+      const turn = (d: number) => {
+        filter = (filter + d + source.filters.length) % source.filters.length;
+        search();
+      };
+      const handler: Handler = {
+        draw,
+        mode: () => "search",
+        key: (k, id) => {
+          const rowsBy = rowsOf(id);
+          if (isEnter(k)) {
+            if (rows[cursor]) done(rows[cursor]!);
+          } else if (k.name === "escape") done(null);
+          else if (k.name === "tab") turn(k.shift ? -1 : 1);
+          else if (k.name === "right") turn(1);
+          else if (k.name === "left") turn(-1);
+          else if (rowsBy !== null) move(rowsBy);
+          else if (id === "search.scroll-down" || id === "search.scroll-up") {
+            top += id === "search.scroll-down" ? JUMP_ROWS : -JUMP_ROWS;
+            draw();
+          } else if (id === "search.browser") {
+            if (rows[cursor]) o.browse?.(rows[cursor]!);
+          } else if (id === "typing.delete-word") {
+            query = lessWord(query);
+            search();
+          } else if (k.name === "backspace") {
+            query = [...query].slice(0, -1).join("");
+            search();
+          } else if (printable(k)) {
+            query += k.sequence;
+            search();
+          }
+        },
+        paste: (text) => {
+          query += text.replace(/\s+/g, " ");
+          search();
+        },
+      };
+      const done = (r: R | null) => {
+        this.popup.foot = "";
+        this.popup.rules = [];
+        this.popup.joined = null;
+        this.popup.scroll = null;
+        this.below.scroll = null;
+        this.close();
+        resolve(r);
+      };
+      refresh = () => {
+        if (this.active !== handler) return;
+        // The cursor stays on its result once it has been moved; at the top it stays at the top.
+        const keep = cursor > 0 ? rows[cursor]?.id : undefined;
+        rows = source.search(query, filter);
+        cursor = Math.max(0, keep === undefined ? 0 : rows.findIndex((r) => r.id === keep));
+        draw();
+      };
+      this.show(handler, "ok");
+    });
+    return { picked, refresh: () => refresh() };
+  }
+
+  /**
+   * The keys, in sections: each its name, then a row per action with its keys (the ones that can't be changed dim).
+   * j/k move, `/` searches as in the tree (esc keeps what's typed, a second esc clears it). Resolves with the action
+   * enter was pressed on, or null. The box keeps its height while you search.
+   */
+  help(title: string, sections: HelpSection[]): Promise<ActionId | null> {
+    return new Promise((resolve) => {
+      let filter: string | null = null;
+      let typing = false;
+      let cursor = 0;
+      let offset = 0;
+      const keysOf = (r: HelpRow) => ("id" in r ? { own: keymap.keysOf(r.id).map(showKey), fixed: r.fixed ?? [] } : { own: [], fixed: r.keys });
+      const all = sections.flatMap((s) =>
+        s.rows.map((r) => {
+          const { own, fixed } = keysOf(r);
+          const shown = [...own, ...fixed];
+          return { section: s.name, id: "id" in r ? r.id : null, name: r.name, own: own.length, keys: shown, width: Bun.stringWidth(shown.join("  ")) };
+        }),
+      );
+      const keysW = Math.max(6, ...all.map((r) => r.width));
+      const words = () => queryWords(filter ?? "");
+      const found = () => all.filter((r) => words().every((w) => [r.section, r.name, ...r.keys].join(" ").toLowerCase().includes(w)));
+      const draw = () => {
+        const list = found();
+        const w = words();
+        cursor = Math.max(0, Math.min(cursor, list.length - 1));
+        // Each section's name over its rows, with a gap before the next.
+        const lines: Seg[][] = [];
+        let at = 0;
+        list.forEach((r, n) => {
+          if (r.section !== list[n - 1]?.section) {
+            if (n) lines.push([]);
+            lines.push([{ text: r.section, fg: theme.focus, bold: true }]);
+          }
+          if (n === cursor) at = lines.length;
+          const cells = r.keys.length ? r.keys.flatMap((k, i): Seg[] => [...(i ? [{ text: "  " }] : []), ...marked(k, wordHits(w, k), i < r.own ? {} : { fg: theme.dim })]) : [dimSeg("no key")];
+          const row = fit([{ text: " " }, ...fit(cells, keysW), { text: "  " }, ...marked(r.name, wordHits(w, r.name))], this.width - 4);
+          lines.push(n === cursor ? row.map((s) => ({ ...s, bg: s.bg ?? theme.quiet })) : row);
+        });
+        const gaps = sections.filter((s) => s.rows.length).length * 2 - 1;
+        const height = Math.max(3, Math.min(all.length + gaps, this.renderer.height - 8));
+        const visible = filter === null ? height : height - 1;
+        // The first row of a section brings its name into view.
+        const from = cursor === 0 || list[cursor]?.section !== list[cursor - 1]?.section ? at - 1 : at;
+        if (from < offset) offset = Math.max(0, from);
+        if (at >= offset + visible) offset = at - visible + 1;
+        offset = Math.max(0, Math.min(offset, lines.length - visible));
+        const body: Seg[][] = [];
+        if (filter !== null)
+          body.push([
+            typing ? { text: `/${plain(filter)}`, bold: true } : dimSeg(`/${plain(filter)}`),
+            ...(typing ? [{ text: "▏", fg: theme.focus }] : []),
+            dimSeg(`  ${list.length} shown`),
+          ]);
+        this.popup.scroll = { row: body.length, top: offset, total: lines.length, visible };
+        if (!list.length) lines.push([dimSeg("nothing matches")]);
+        for (let n = 0; n < visible; n++) body.push(lines[offset + n] ?? []);
+        this.popup.foot = list.length ? `${cursor + 1} of ${list.length}` : "";
+        this.paint(
+          title,
+          body,
+          typing
+            ? keys(["type", "search"], [keymap.pair("typing.next", "typing.prev"), "move"], ["enter", "run"], ["esc", "to the list"])
+            : keys([keymap.pair("move.down", "move.up"), "move"], [keymap.hint("popup.filter"), "search"], ["enter", "run"], ["esc", filter ? "clear search" : "close"]),
+        );
+      };
+      const done = (id: ActionId | null) => {
+        this.popup.foot = "";
+        this.popup.scroll = null;
+        this.close();
+        resolve(id);
+      };
+      const search = (text: string) => {
+        filter = text;
+        cursor = 0;
+        offset = 0;
+      };
+      this.show(
+        {
+          draw,
+          mode: () => (typing ? "typing" : "popup"),
+          key: (k, id) => {
+            const list = found();
+            const jumped = this.jumpTo(id, cursor, list.length);
+            if (isEnter(k)) {
+              if (list[cursor]) done(list[cursor]!.id);
+              return;
+            }
+            if (jumped !== null) cursor = jumped;
+            else if (k.name === "escape") {
+              if (typing && filter) typing = false;
+              else if (filter !== null) {
+                typing = false;
+                filter = null;
+              } else return done(null);
+            } else if (typing) {
+              if (id === "typing.delete-word") search(lessWord(filter ?? ""));
+              else if (k.name === "backspace") search((filter ?? "").slice(0, -1));
+              else if (printable(k)) search((filter ?? "") + k.sequence);
+              else return;
+            } else if (id === "popup.filter") {
+              typing = true;
+              filter ??= "";
+            } else if (keymap.keysOf("app.help").includes(strokeOf(k))) return done(null);
+            else return;
+            draw();
+          },
+          paste: (text) => {
+            if (!typing) return;
+            search((filter ?? "") + text.replace(/\s+/g, " "));
+            draw();
+          },
+        },
+        "ok",
+      );
     });
   }
 
@@ -640,7 +940,7 @@ export class Modals {
         if (o.note?.length) body.push([]);
         body.push(value ? [{ text: "› " }, { text: tail, bold: true }, { text: "▏", fg: theme.focus }] : [{ text: "› " }, dimSeg(o.placeholder ?? "")]);
         if (error) body.push([], [{ text: plain(error), fg: theme.failure }]);
-        this.paint(title, body, keys(["enter", "ok"], ["ctrl-u", "clear"], ["esc", "back"]));
+        this.paint(title, body, keys(["enter", "ok"], [keymap.hint("text.clear"), "clear"], ["esc", "back"]));
       };
       const done = (v: string | null) => {
         this.close();
@@ -649,14 +949,15 @@ export class Modals {
       this.show(
         {
           draw,
-          key: (k) => {
+          mode: () => "text",
+          key: (k, id) => {
             if (isEnter(k)) {
               const v = value.trim();
               error = o.validate?.(v) ?? "";
               if (!error) return done(v);
             } else if (k.name === "escape") return done(null);
             else if (k.name === "backspace") value = value.slice(0, -1);
-            else if (k.ctrl && k.name === "u") value = "";
+            else if (id === "text.clear") value = "";
             else if (printable(k)) value += k.sequence;
             else return;
             if (k.name !== "return" && k.name !== "enter") error = "";
@@ -710,7 +1011,7 @@ export class Modals {
         });
         if (items.length > ROWS) body.push([dimSeg(`  ${offset + 1}–${Math.min(offset + ROWS, items.length)} of ${items.length}`)]);
         body.push([dimSeg(`  ${on.size} chosen`)]);
-        this.paint(title, body, keys(["j/k", "move"], ["space", "choose"], ["enter", "done"], ["esc", "back"]));
+        this.paint(title, body, keys([keymap.pair("move.down", "move.up"), "move"], [keymap.hint("popup.choose"), "choose"], ["enter", "done"], ["esc", "back"]));
       };
       const done = (v: T[] | null) => {
         this.close();
@@ -718,20 +1019,61 @@ export class Modals {
       };
       this.show({
         draw,
-        key: (k) => {
+        mode: () => "popup",
+        key: (k, id) => {
           if (isEnter(k)) return done(items.filter((_, i) => on.has(i)).map((i) => i.value));
           if (k.name === "escape") return done(null);
-          const jumped = this.jumpTo(k, cursor, items.length);
+          const jumped = this.jumpTo(id, cursor, items.length);
           if (jumped !== null) cursor = jumped;
-          else if (k.name === "down" || k.name === "j" || (k.ctrl && k.name === "n")) cursor = Math.min(items.length - 1, cursor + 1);
-          else if (k.name === "up" || k.name === "k" || (k.ctrl && k.name === "p")) cursor = Math.max(0, cursor - 1);
-          else if (k.name === "space" || k.sequence === " " || k.sequence === "x") {
+          else if (id === "popup.choose") {
             if (on.has(cursor)) on.delete(cursor);
             else if (items[cursor]) on.add(cursor);
           } else return;
           draw();
         },
       }, "ok");
+    });
+  }
+
+  /**
+   * Asks for a key by having it pressed, as VS Code does: each press shows as a pill, two at most (a third starts over).
+   * enter keeps what's shown, esc leaves it. `says`: a line about the key so far, such as what has it already.
+   */
+  record(title: string, id: ActionId, o: { says?: (key: string) => Seg | null } = {}): Promise<string | null> {
+    return new Promise((resolve) => {
+      let strokes: string[] = [];
+      const key = () => strokes.join(" ");
+      const why = () => (strokes.length ? unusable(id, key()) : null);
+      const draw = () => {
+        const bad = why();
+        const said: Seg | null = bad ? { text: bad, fg: theme.failure } : strokes.length ? (o.says?.(key()) ?? null) : null;
+        const shown = strokes.flatMap((s): Seg[] => [...pill(showKey(s), theme.lime), { text: " " }]);
+        this.paint(
+          title,
+          [[{ text: "Press the key you want, or two one after the other." }], [], strokes.length ? shown : [dimSeg("waiting for a key…")], said ? [said] : []],
+          keys(...(strokes.length && !bad ? [["enter", "save"] as [string, string]] : []), ["esc", "cancel"]),
+        );
+      };
+      const done = (v: string | null) => {
+        this.close();
+        resolve(v);
+      };
+      this.show(
+        {
+          draw,
+          key: (k) => {
+            const s = strokeOf(k);
+            if (s === "esc") return done(null);
+            if (s === "enter") {
+              if (strokes.length && !why()) done(key());
+              return;
+            }
+            strokes = strokes.length === 2 || why() ? [s] : [...strokes, s];
+            draw();
+          },
+        },
+        "ok",
+      );
     });
   }
 

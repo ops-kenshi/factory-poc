@@ -1,4 +1,4 @@
-// `<alias> snapshot`: what factory changed on ClickUp (footprints), newest first, with snapshots as tags on them, like
+// The Snapshots screen (`<alias> snapshot` opens on it): what factory changed on ClickUp (footprints), newest first, with snapshots as tags on them, like
 // `git log --decorate`. Restoring a snapshot undoes the footprints above it, after a preview of the final diff and a
 // question for each change someone else has made since.
 //
@@ -7,10 +7,8 @@
 //   keys                                  [ project · 12 footprints · 3 snapshots ]
 import {
   type Card,
-  type DaemonClient,
   type FactoryEvent,
   type Footprint,
-  type MachineConfig,
   type Project,
   type RestoreCheck,
   type RestorePreview,
@@ -19,9 +17,10 @@ import {
   type SnapshotTag,
   type Work,
 } from "@factory/core";
-import { Bar, dimSeg, Jumps, keys, Modals, Panel, plain, RowList, type Seg, styled, theme, tildify, timeCell } from "@factory/tui-kit";
-import { BoxRenderable, type CliRenderer, type KeyEvent, TextRenderable } from "@opentui/core";
+import { type ActionId, Bar, dimSeg, keymap, keys, Modals, Panel, plain, RowList, rowsOf, type Seg, styled, theme, tildify, timeCell } from "@factory/tui-kit";
+import { BoxRenderable, type KeyEvent, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
+import type { Screen, ScreenContext } from "./shell.ts";
 
 type Focus = "project" | "footprints" | "detail";
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
@@ -32,7 +31,7 @@ const KIND: Record<Footprint["kind"], string> = { status: "status", "comment.cre
 const isTag = (k: Footprint["kind"]) => k === "tag.add" || k === "tag.remove";
 const quote = (s: string | null, n = 40) => (s === null ? "—" : `“${s.length > n ? `${s.slice(0, n - 1)}…` : s}”`);
 
-export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _config: MachineConfig, o: { onQuit: () => void }) {
+export function mountSnapshots({ renderer, client, parent, session, quit }: ScreenContext): Screen {
   // ---------- layout ----------
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
@@ -55,7 +54,7 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
   const bar = new Bar(renderer);
   root.add(body);
   root.add(bar.node);
-  renderer.root.add(root);
+  parent.add(root);
   const modals = new Modals(renderer, root);
 
   // ---------- state ----------
@@ -134,7 +133,7 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
     const id = list.selected?.id;
     const f = footprints.find((x) => x.id === id);
     const lines: Seg[][] = [];
-    if (!project) lines.push([dimSeg("Onboard a project in the main TUI first.")]);
+    if (!project) lines.push([dimSeg("Add a project in the Factory screen first.")]);
     else if (!f) {
       lines.push([{ text: "Before any footprint", bold: true }], []);
       lines.push([dimSeg("A snapshot here undoes everything factory has changed on ClickUp for this project.")]);
@@ -166,13 +165,13 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
       focus === "project"
         ? [["enter", "switch project"]]
         : focus === "detail"
-          ? [["h", "back"]]
-          : [["j/k", "move"], ["t", "tag"], ["r", "restore"], ...(tagsAt(seqOf(list.selected?.id)).length ? [["d", "delete tag"] as [string, string]] : [])];
-    k.push(["p", "projects"], ["q", "quit"]);
+          ? [[keymap.hint("snapshots.left"), "back"]]
+          : [[keymap.pair("move.down", "move.up"), "move"], [keymap.hint("snapshots.tag"), "tag"], [keymap.hint("snapshots.restore"), "restore"], ...(tagsAt(seqOf(list.selected?.id)).length ? [[keymap.hint("snapshots.delete"), "delete tag"] as [string, string]] : [])];
+    k.push([keymap.hint("snapshots.projects"), "projects"], [keymap.hint("app.screens"), "screens"], [keymap.hint("app.quit"), "quit"]);
     const state: string[] = [];
     if (project) state.push(project.name, `${footprints.length} footprint${footprints.length === 1 ? "" : "s"}`, `${snapshots.length} snapshot${snapshots.length === 1 ? "" : "s"}`);
     if (note) state.push(note);
-    bar.set({ error: connected ? undefined : "daemon not connected", keys: keys(...k), state });
+    bar.set({ error: connected ? undefined : "daemon not connected", keys: keys([keymap.hint("app.search"), "search"], [keymap.hint("app.help"), "keys"], ...k), state });
   };
 
   const renderAll = () => {
@@ -227,6 +226,7 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
     );
     if (picked) {
       project = picked;
+      session.projectId = picked.id;
       await reload();
     }
   };
@@ -291,7 +291,7 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
     if (!project || modals.open) return;
     const snap = snapshotFrom(list.selected?.id);
     if (!snap) {
-      note = "no snapshot at or below this row: t tags one";
+      note = `no snapshot at or below this row: ${keymap.say("snapshots.tag")} tags one`;
       return renderBar();
     }
     let preview: RestorePreview;
@@ -374,71 +374,36 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
   };
 
   // ---------- keys ----------
-  const jumps = new Jumps();
-  renderer.keyInput.on("keypress", (key: KeyEvent) => {
-    if (modals.key(key)) return key.preventDefault();
-    // gg, G, ctrl-d/u in the footprints (a first g waits for the second).
-    const jump = jumps.of(key);
-    if (jump !== null) {
-      if (jump !== "g" && focus !== "project") list.move(jump);
-      return key.preventDefault();
+  const act = (id: ActionId) => {
+    const rows = rowsOf(id);
+    if (rows !== null) return focus === "project" ? undefined : list.move(rows);
+    switch (id) {
+      case "snapshots.project":
+        return setFocus("project");
+      case "snapshots.footprints":
+      case "snapshots.left":
+        return setFocus("footprints");
+      case "snapshots.detail":
+        return setFocus("detail");
+      case "snapshots.tag":
+        return void tag();
+      case "snapshots.restore":
+        return void restore();
+      case "snapshots.delete":
+        return void untag();
+      case "snapshots.projects":
+        return void pickProject();
     }
-    let handled = true;
-    switch (key.name) {
-      case "q":
-        o.onQuit();
-        break;
-      case "1":
-        setFocus("project");
-        break;
-      case "2":
-        setFocus("footprints");
-        break;
-      case "0":
-      case "l":
-      case "right":
-        setFocus("detail");
-        break;
-      case "h":
-      case "left":
-        setFocus("footprints");
-        break;
-      case "tab":
-        setFocus(focus === "detail" ? "footprints" : "detail");
-        break;
-      case "return":
-      case "enter":
-        if (focus === "project") void pickProject();
-        else if (focus === "footprints") setFocus("detail");
-        break;
-      case "j":
-      case "down":
-        if (focus !== "project") list.move(1);
-        break;
-      case "k":
-      case "up":
-        if (focus !== "project") list.move(-1);
-        break;
-      case "t":
-        void tag();
-        break;
-      case "r":
-        void restore();
-        break;
-      case "d":
-        void untag();
-        break;
-      case "p":
-        void pickProject();
-        break;
-      default:
-        handled = false;
+  };
+  // The keys that are no action's: a popup's, tab and enter.
+  const onKey = (key: KeyEvent) => {
+    if (modals.key(key)) return;
+    if (key.name === "tab") setFocus(focus === "detail" ? "footprints" : "detail");
+    else if (key.name === "return" || key.name === "enter") {
+      if (focus === "project") void pickProject();
+      else if (focus === "footprints") setFocus("detail");
     }
-    if (handled) key.preventDefault();
-  });
-  renderer.keyInput.on("paste", (e: { bytes: Uint8Array }) => {
-    modals.paste(new TextDecoder().decode(e.bytes));
-  });
+  };
   list.onMove = () => {
     renderDetail();
     renderBar();
@@ -457,9 +422,18 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
       if (up) reloadSoon();
     },
   });
+  const renderKeys = () => {
+    projectP.key = keymap.hint("snapshots.project") || undefined;
+    listP.key = keymap.hint("snapshots.footprints") || undefined;
+    detailP.key = keymap.hint("snapshots.detail") || undefined;
+    renderAll();
+  };
+  const offKeys = keymap.onChange(renderKeys);
   setFocus("footprints");
-  renderAll();
-  void (async () => {
+  renderKeys();
+  // The project the other screens are on, else the first.
+  const loaded = Promise.withResolvers<void>();
+  const load = async () => {
     try {
       projects = await client.get<Project[]>("/projects");
     } catch (err) {
@@ -467,13 +441,53 @@ export function mountSnapshots(renderer: CliRenderer, client: DaemonClient, _con
       note = errText(err);
       return renderBar();
     }
-    project = projects[0] ?? null;
+    project = projects.find((p) => p.id === session.projectId) ?? projects[0] ?? null;
+    session.projectId = project?.id ?? null;
     await reload();
-  })();
+    loaded.resolve();
+  };
+  void load();
 
-  return () => {
-    follow.abort();
-    if (reloadTimer) clearTimeout(reloadTimer);
-    list.destroy();
+  return {
+    mode: "snapshots",
+    fixed: [
+      { keys: ["enter"], name: "Open, or switch project" },
+      { keys: ["tab"], name: "Into the detail panel and back" },
+    ],
+    act,
+    key: onKey,
+    paste: (text) => void modals.paste(text),
+    busy: () => modals.open,
+    // A snapshot: the row it's a tag on.
+    open: async (t) => {
+      await loaded.promise;
+      if (!snapshots.some((s) => s.id === t.id)) await reload();
+      const snap = snapshots.find((s) => s.id === t.id);
+      const row = snap?.seq ? footprints.find((f) => f.seq === snap.seq)?.id : START;
+      if (!snap || !row) {
+        note = "that snapshot isn't in the list";
+        return renderBar();
+      }
+      setFocus("footprints");
+      list.select(row);
+    },
+    // A new snapshot from search is of now: the newest footprint's row.
+    run: async (c) => {
+      await loaded.promise;
+      if (c.name !== "new-snapshot" || modals.open) return;
+      setFocus("footprints");
+      list.move(-Infinity);
+      void tag();
+    },
+    // The project may have been switched, or the first one added, in another screen.
+    shown: () => {
+      if (session.projectId !== (project?.id ?? null)) void load();
+    },
+    unmount: () => {
+      follow.abort();
+      offKeys();
+      if (reloadTimer) clearTimeout(reloadTimer);
+      list.destroy();
+    },
   };
 }

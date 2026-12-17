@@ -1,5 +1,7 @@
 # software-factory
 
+A local software factory: a daemon syncs ClickUp cards, groups them into works, and runs Claude through Planning → Development → Testing → Delivery; a TUI attaches to it. See [Features and screenshots](docs/FEATURES.md) for what the current build does.
+
 To install dependencies:
 
 ```bash

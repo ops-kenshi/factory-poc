@@ -12,8 +12,10 @@ afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force
 
 // root/ with dev/{api (a repo on trunk), web, .cache}, a file, and notes/
 function tree(): string {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "factory-browse-")));
-  dirs.push(root);
+  // In a folder of its own: a test lists the parent too, and the temp folder can be full of others.
+  const parent = realpathSync(mkdtempSync(join(tmpdir(), "factory-")));
+  dirs.push(parent);
+  const root = join(parent, "factory-browse-x");
   for (const d of ["dev/api/.git", "dev/web/src", "dev/.cache", "notes"]) mkdirSync(join(root, d), { recursive: true });
   writeFileSync(join(root, "dev/api/.git/HEAD"), "ref: refs/heads/trunk\n");
   writeFileSync(join(root, "dev/README.md"), "x");

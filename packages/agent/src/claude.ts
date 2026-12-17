@@ -90,6 +90,29 @@ export function readResult(dir: string): RunResult | null {
   return null;
 }
 
+// The Bash commands a run ran, in order, and whether each failed.
+export function readCommands(dir: string): { command: string; failed: boolean }[] {
+  const file = join(dir, "events.jsonl");
+  if (!existsSync(file)) return [];
+  const byId = new Map<string, { command: string; failed: boolean }>();
+  for (const line of readFileSync(file, "utf8").split("\n")) {
+    if (!line.includes('"tool_use"') && !line.includes('"tool_result"')) continue;
+    let j: any;
+    try {
+      j = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    const content = j?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const c of content) {
+      if (c?.type === "tool_use" && c.name === "Bash" && typeof c.input?.command === "string") byId.set(String(c.id), { command: c.input.command, failed: false });
+      else if (c?.type === "tool_result" && c.is_error && byId.has(String(c.tool_use_id))) byId.get(String(c.tool_use_id))!.failed = true;
+    }
+  }
+  return [...byId.values()];
+}
+
 // The exit code the run script wrote last, or null while it runs.
 export function readExitCode(dir: string): number | null {
   const file = join(dir, "exit_code");

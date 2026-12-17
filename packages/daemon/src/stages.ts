@@ -25,11 +25,11 @@ import {
   worktreesDir,
 } from "@factory/git";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { cardMarkdown, wrapCard } from "./card-text.ts";
+import { giveKnowledge, noteCalls } from "./knowledge.ts";
 import type { JobHandler, Verdict } from "./runner.ts";
 
-const PROMPTS = resolve(import.meta.dir, "../prompts");
 const TOOLS_READ = "Read,Glob,Grep,Write";
 const TOOLS_EDIT = "Read,Edit,Write,Glob,Grep,Bash";
 const FILES = { planning: "plan.md", development: "dev-summary.md", testing: "test-report.md" } as const;
@@ -96,7 +96,8 @@ function checkout(ctx: Ctx, w: Work) {
 
 // Permission rules for edit stages. docs/BASIC.md: under the forced sandbox they aren't enforced, so the daemon
 // checks results itself; they still say what's meant.
-const agentSettings = (s: Settings) => {
+// `scripts`: the rules for the scripts it was given.
+const agentSettings = (s: Settings, scripts: string[]) => {
   const test = s.agent.testCommand.trim();
   return {
     permissions: {
@@ -107,6 +108,7 @@ const agentSettings = (s: Settings) => {
         "Bash(git log *)",
         "Bash(git show *)",
         ...s.agent.allowBash,
+        ...scripts,
       ],
       deny: ["Bash(git push *)", "Bash(git commit *)", "Bash(gh *)", "Read(./.env*)", "Read(./**/.env*)", "WebFetch"],
     },
@@ -117,6 +119,7 @@ const agentSettings = (s: Settings) => {
 function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prompt: string, cwd: string, settings: Settings, w: Work, projectName: string): AgentSpec {
   const notes = notesDir(ctx, w);
   const model = settings.models[stage];
+  const known = giveKnowledge(ctx.db, run, { job: stage, projectId: w.projectId, files: true, scripts: stage !== "planning" });
   return {
     dir: run.dir,
     cwd,
@@ -124,15 +127,15 @@ function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prom
     // The run's own id in the name: a retry after "r" starts again at attempt 1, while the last session may still be open.
     session: sessionName(`fc-${projectName}-wo-${w.number}-${stage}-${run.id.slice(-6)}`),
     prompt,
-    systemPrompt: readFileSync(join(PROMPTS, `${stage}.md`), "utf8"),
+    systemPrompt: known.systemPrompt,
     claude: {
       sessionId: crypto.randomUUID(),
       model: model.model,
       effort: model.effort,
       tools: stage === "planning" ? TOOLS_READ : TOOLS_EDIT,
       permissionMode: "acceptEdits",
-      addDirs: [notes],
-      settings: stage === "planning" ? undefined : agentSettings(settings),
+      addDirs: [notes, ...known.dirs],
+      settings: stage === "planning" ? undefined : agentSettings(settings, known.allow),
     },
   };
 }
@@ -391,6 +394,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         return agentSpec(ctx, job, run, "development", prompt, cwd, settings, work, project.name);
       },
       async finish(job, run, r) {
+        noteCalls(ctx.db, run);
         const failed = agentFailed(r);
         if (failed) return failed;
         const { work, settings } = load(ctx, job);
@@ -436,6 +440,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         return agentSpec(ctx, job, run, "testing", prompt, cwd, settings, work, project.name);
       },
       async finish(job, run, r) {
+        noteCalls(ctx.db, run);
         const failed = agentFailed(r);
         if (failed) return failed;
         const { work, project, settings } = load(ctx, job);

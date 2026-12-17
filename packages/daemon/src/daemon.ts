@@ -9,7 +9,10 @@ import { resolve } from "node:path";
 import { ensureSecret } from "./auth.ts";
 import { createDispatcher } from "./dispatcher.ts";
 import { createEventLog } from "./event-log.ts";
+import { knowledgeRoutes } from "./knowledge-routes.ts";
+import { learnHandler } from "./learn.ts";
 import { createProjects } from "./projects.ts";
+import { pruneHandler } from "./prune.ts";
 import { createRunner } from "./runner.ts";
 import { fireTimers } from "./scheduler.ts";
 import { createApi, listen } from "./server.ts";
@@ -95,7 +98,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     launcher: deps.launcher ?? defaultLauncher(),
     holder: machineId(p.machineId),
     runsDir: p.runs,
-    handlers: { "work-creation": workCreationHandler(db), ...stageHandlers({ db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh }) },
+    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db), prune: pruneHandler(db), ...stageHandlers({ db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh }) },
   });
   // New jobs start without waiting for the next tick.
   const dispatcher = createDispatcher(db, log, {
@@ -131,6 +134,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
       });
       workRoutes(route, { db, log });
       snapshotRoutes(route, { db, log, clickup, projects });
+      knowledgeRoutes(route, { db, log });
       commentRoutes(route, { db, clickup, download: deps.download });
     },
   });

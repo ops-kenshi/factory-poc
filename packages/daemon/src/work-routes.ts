@@ -11,7 +11,7 @@
 //   GET   /works/:id/artifacts/:kind  the newest artifact of a kind, with its content
 //   GET   /runs/:id/log?lines=n     a run's output as the pane shows it
 import { formatLine } from "@factory/agent";
-import type { ArtifactKind, Run, RunPrompt } from "@factory/core";
+import { type ArtifactKind, KNOWLEDGE_JOB_TYPES, type Run, type RunPrompt } from "@factory/core";
 import type { Db } from "@factory/db";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -63,7 +63,7 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
 
   route("POST", "/works/:id/retry", ({ params }) => {
     const w = work(params.id!);
-    const failed = db.jobs.ofWork(w.id).filter((j) => j.state === "failed").at(-1);
+    const failed = db.jobs.ofWork(w.id).filter((j) => j.state === "failed" && !KNOWLEDGE_JOB_TYPES.includes(j.type)).at(-1);
     if (!failed) throw new HttpError(409, `WO-${w.number} has no failed job`);
     log.append({ kind: "job.retry_requested", source: "api", projectId: w.projectId, workId: w.id, jobId: failed.id });
     return json({ ok: true }, 202);

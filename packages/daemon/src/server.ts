@@ -117,9 +117,12 @@ export function createApi(o: ApiOptions): Handler {
 
   route("PATCH", "/projects/:id/settings", async ({ req, params }) => {
     const id = project(params.id!).id;
-    const next = applySettingsPatch(db.settings.get(id), await body(req));
+    const patch = await body(req);
+    const before = db.settings.get(id);
+    const next = applySettingsPatch(before, patch);
     const changed = db.tx(() => {
       const sections = db.settings.put(id, next);
+      if (db.knowledge.settingsSaved(id, before, next)) log.append({ kind: "knowledge.changed", source: "api", projectId: id });
       // A new folder: read it from the start.
       if (sections.includes("clickup")) db.sync.reset(id, SOURCE);
       if (sections.length) log.append({ kind: "settings.changed", source: "api", projectId: id, payload: { sections } });

@@ -8,16 +8,26 @@ import {
   intakeStatuses,
   isTriage,
   type Job,
+  KNOWLEDGE_JOB_TYPES,
+  type KnowledgeActor,
+  type KnowledgeChange,
+  type KnowledgeDraft,
+  type KnowledgeEntry,
+  learnDrafts,
   type NewEvent,
+  PRUNE_MIN,
+  pruneDrafts,
   type Settings,
   type StageName,
   type StageState,
+  validateLearn,
+  validatePrune,
   validateWorkCreation,
   type Work,
   type WorkCreation,
   type WorkStatus,
 } from "@factory/core";
-import type { Db, NewJob } from "@factory/db";
+import { type Db, KnowledgeConflict, type NewJob } from "@factory/db";
 import type { EventLog } from "./event-log.ts";
 
 export const CURSOR = "dispatcher";
@@ -45,6 +55,23 @@ const LABEL: Record<string, string> = {
 // Waits before retry n (1-based).
 export const RETRY_DELAYS_MS = [30_000, 120_000, 600_000];
 
+// How often the prune timer asks which scopes are due.
+export const PRUNE_CHECK_MS = 86_400_000;
+const PRUNE_TIMER = "prune-check";
+
+// A scope of the knowledge store, for deciding whether to prune it.
+export interface PruneScope {
+  // "global" or a project's id.
+  scope: string;
+  // The project its job is filed under, whose settings and model count.
+  projectId: string;
+  // Entries the pruner may touch.
+  unpinned: number;
+  // When it was last pruned; never: when its oldest such entry was made.
+  since: number;
+  running: boolean;
+}
+
 export interface Snapshot {
   settings(projectId: string): Settings | null;
   candidates(projectId: string, o: { includeTriaged: boolean }): Card[];
@@ -56,6 +83,11 @@ export interface Snapshot {
   // Whether a card has a tag: as last synced, or put on by factory since.
   cardTagged(projectId: string, cardId: string, tag: string): boolean;
   work(id: string): Work | null;
+  // The active entries of the global scope and a project's.
+  knowledge(projectId: string): KnowledgeEntry[];
+  // Knowledge changes that wait for you or were turned down.
+  decided(projectId: string): KnowledgeChange[];
+  pruneScopes(): PruneScope[];
 }
 
 export type Action =
@@ -68,6 +100,8 @@ export type Action =
   | { kind: "workStatus"; workId: string; status: WorkStatus; reason?: string | null; event?: NewEvent }
   | { kind: "stage"; workId: string; name: StageName; state: StageState }
   | { kind: "cancelWork"; workId: string }
+  // `seen`: entries a work showed again. `reviewed`: entries the pruner looked at.
+  | { kind: "knowledge"; actor: KnowledgeActor; drafts: KnowledgeDraft[]; seen: string[]; reviewed: string[] }
   // A snapshot at the newest footprint (before a go: restoring it undoes what the run changes on ClickUp).
   | { kind: "snapshot"; projectId: string; name: string; workId: string };
 
@@ -94,6 +128,23 @@ function afterSuccess(job: Job, w: Work, seq: number): Action[] {
   } else if (next) out.push(stageJob(w, next, seq));
   return out;
 }
+
+// A finished or stuck work may have taught something: learned from once for each.
+function learn(e: FactoryEvent, snap: Snapshot, outcome: "delivered" | "stuck"): Action[] {
+  const w = e.workId ? snap.work(e.workId) : null;
+  if (!w || !snap.settings(w.projectId)?.knowledge.learn) return [];
+  return [
+    {
+      kind: "enqueue",
+      job: { projectId: w.projectId, type: "learn", workId: w.id, maxAttempts: AGENT_MAX_ATTEMPTS, dedupeKey: `learn:${w.id}:${outcome}`, payload: { outcome }, createdByEvent: e.seq },
+    },
+  ];
+}
+
+const pruneJob = (s: PruneScope, seq: number): Action => ({
+  kind: "enqueue",
+  job: { projectId: s.projectId, type: "prune", maxAttempts: AGENT_MAX_ATTEMPTS, dedupeKey: `prune:${s.scope}:${seq}`, payload: { scope: s.scope }, createdByEvent: seq },
+});
 
 // The key that keeps work creation from running twice on the same cards as they are.
 export const cardSetKey = (cards: { id: string; dateUpdated: number }[]) =>
@@ -209,6 +260,37 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       return [{ kind: "cancelWork", workId: w.id }, { kind: "workStatus", workId: w.id, status: "cancelled", event: { kind: "work.cancelled", source: "dispatcher" } }];
     }
 
+    case "work.delivered":
+      return learn(e, snap, "delivered");
+    case "work.waiting":
+      return learn(e, snap, "stuck");
+
+    // What a learn or prune run answered: checked by the runner already, and again here against the entries as they are.
+    case "knowledge.proposed": {
+      const p = e.payload as { by?: string; scope?: string; output?: unknown; full?: string[] };
+      const settings = e.projectId ? snap.settings(e.projectId) : null;
+      if (!e.projectId || !settings || !p.full) return [];
+      const entries = snap.knowledge(e.projectId);
+      if (p.by === "learn") {
+        const o = { entries, full: p.full, projectId: e.projectId, settings, decided: snap.decided(e.projectId) };
+        const v = validateLearn(p.output, o);
+        return v.ok ? [{ kind: "knowledge", actor: "learn", drafts: learnDrafts(v.value, o), seen: v.value.confirm, reviewed: [] }] : [];
+      }
+      const scope = p.scope === "global" ? null : p.scope;
+      const mine = entries.filter((x) => x.projectId === scope && p.full!.includes(x.id));
+      const v = validatePrune(p.output, mine);
+      return v.ok ? [{ kind: "knowledge", actor: "prune", drafts: pruneDrafts(v.value, mine), seen: [], reviewed: p.full }] : [];
+    }
+
+    // Looks at once on start (the machine may have been off), then daily.
+    case "daemon.started":
+      return [{ kind: "timer", key: PRUNE_TIMER, fireAt: now, payload: { kind: PRUNE_TIMER } }];
+
+    case "knowledge.prune_requested": {
+      const s = snap.pruneScopes().find((x) => x.scope === e.payload.scope);
+      return s && !s.running && s.unpinned ? [pruneJob(s, e.seq)] : [];
+    }
+
     case "run.started": {
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job?.workId || !STAGE_JOBS.has(job.type)) return [];
@@ -244,7 +326,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const failed: Action[] = [
         { kind: "jobState", jobId: job.id, state: "failed", lastError: error, event: { kind: "job.failed", source: "dispatcher", payload: { error } } },
       ];
-      const w = job.workId ? snap.work(job.workId) : null;
+      const w = job.workId && !KNOWLEDGE_JOB_TYPES.includes(job.type) ? snap.work(job.workId) : null;
       if (w && w.status === "active") {
         if (STAGE_JOBS.has(job.type)) failed.push({ kind: "stage", workId: w.id, name: job.type as StageName, state: "failed" });
         failed.push({
@@ -259,6 +341,13 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
     }
 
     case "timer.fired": {
+      if (e.payload.kind === PRUNE_TIMER) {
+        const due = snap.pruneScopes().filter((s) => {
+          const k = snap.settings(s.projectId)?.knowledge;
+          return k?.prune && !s.running && s.unpinned >= PRUNE_MIN && now - s.since >= k.pruneEveryDays * 86_400_000;
+        });
+        return [{ kind: "timer", key: PRUNE_TIMER, fireAt: now + PRUNE_CHECK_MS, payload: { kind: PRUNE_TIMER } }, ...due.map((s) => pruneJob(s, e.seq))];
+      }
       if (e.payload.kind !== "retry" || typeof e.payload.jobId !== "string") return [];
       const job = snap.job(e.payload.jobId);
       if (!job || job.state !== "waiting") return [];
@@ -268,7 +357,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
     case "job.retry_requested": {
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "failed") return [];
-      const w = job.workId ? snap.work(job.workId) : null;
+      const w = job.workId && !KNOWLEDGE_JOB_TYPES.includes(job.type) ? snap.work(job.workId) : null;
       if (w && w.status === "cancelled") return [];
       return [
         { kind: "jobState", jobId: job.id, state: "queued", notBefore: now, resetAttempts: true },
@@ -293,6 +382,25 @@ export function dbSnapshot(db: Db): Snapshot {
       ((db.cards.raw(projectId, cardId)?.tags ?? []) as { name: string }[]).some((t) => t.name.toLowerCase() === tag.toLowerCase()) ||
       db.footprints.tagged(projectId, cardId, tag),
     work: (id) => db.works.get(id),
+    knowledge: (projectId) => db.knowledge.list(projectId).filter((e) => !e.archived),
+    decided: (projectId) => db.knowledge.decided(projectId),
+    pruneScopes: () => {
+      const projects = db.projects.list();
+      const active = db.works.lastActiveProject() ?? projects[0]?.id;
+      if (!active) return [];
+      return [null, ...projects.map((p) => p.id)].map((id) => {
+        const projectId = id ?? active;
+        const scope = id ?? "global";
+        const open = db.knowledge.list(id).filter((e) => e.projectId === id && !e.archived && !e.pinned);
+        return {
+          scope,
+          projectId,
+          unpinned: open.length,
+          since: db.jobs.lastPrune(scope) ?? Math.min(...open.map((e) => e.createdAt)),
+          running: projects.some((p) => db.jobs.open(p.id, "prune").some((j) => j.payload.scope === scope)),
+        };
+      });
+    },
   };
 }
 
@@ -355,6 +463,21 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
       case "snapshot": {
         const s = db.footprints.snapshots.create({ projectId: a.projectId, name: a.name, seq: db.footprints.head(a.projectId), auto: true, workId: a.workId });
         emit({ kind: "snapshot.created", source: "dispatcher", workId: a.workId, payload: { id: s.id, name: s.name, seq: s.seq } });
+        break;
+      }
+      case "knowledge": {
+        const who = { actor: a.actor, workId: e.workId, runId: e.runId };
+        for (const d of a.drafts) {
+          try {
+            db.knowledge.write(d, who);
+          } catch (err) {
+            // It changed meanwhile: that one is left as it is.
+            if (!(err instanceof KnowledgeConflict)) throw err;
+          }
+        }
+        db.knowledge.seen(a.seen);
+        db.knowledge.reviewed(a.reviewed);
+        emit({ kind: "knowledge.changed", source: "dispatcher", workId: e.workId, runId: e.runId, payload: { by: a.actor, changes: a.drafts.length, proposed: a.drafts.filter((d) => d.proposed).length } });
         break;
       }
       case "cancelWork":

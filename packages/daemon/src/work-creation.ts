@@ -4,11 +4,10 @@ import { sessionName, type AgentSpec } from "@factory/agent";
 import { intakeStatuses, type Job, type Run, validateWorkCreation, workCreationJsonSchema } from "@factory/core";
 import type { Db } from "@factory/db";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { cardMarkdown, wrapCard } from "./card-text.ts";
+import { giveKnowledge } from "./knowledge.ts";
 import type { JobHandler } from "./runner.ts";
-
-const RULES = resolve(import.meta.dir, "../prompts/work-creation.md");
 
 type CardRef = { id: string; dateUpdated: number };
 
@@ -54,7 +53,7 @@ export function workCreationHandler(db: Db): JobHandler {
         title: `work creation for ${project.name} (${cards.length} cards)`,
         session: sessionName(`fc-${project.name}-groups-${run.id.slice(-6)}`),
         prompt,
-        systemPrompt: readFileSync(RULES, "utf8"),
+        systemPrompt: giveKnowledge(db, run, { job: "work-creation", projectId: project.id }).systemPrompt,
         claude: {
           sessionId: crypto.randomUUID(),
           model: model.model,

@@ -7,10 +7,10 @@
 //   POST   /snapshots/:id/restore/plan        what a restore would do, checked against ClickUp now (RestorePreview)
 //   POST   /snapshots/:id/restore {overwrite}  restore: ok operations, plus the conflicts listed in overwrite
 //
-// A restore is refused while the project has a job that isn't finished, so a running stage can't move cards in the
+// A restore is refused while the project has a job that isn't finished (learn and prune don't touch ClickUp), so a running stage can't move cards in the
 // middle of it. After a restore, the project syncs so its cards show their statuses.
 import type { ClickUp } from "@factory/clickup";
-import type { RestorePreview } from "@factory/core";
+import { KNOWLEDGE_JOB_TYPES, type RestorePreview } from "@factory/core";
 import type { Db } from "@factory/db";
 import type { EventLog } from "./event-log.ts";
 import { checkRestore, restore } from "./footprints.ts";
@@ -91,7 +91,7 @@ export function snapshotRoutes(route: RouteFn, o: { db: Db; log: EventLog; click
 
   route("POST", "/snapshots/:id/restore", async ({ params, req }) => {
     const s = snapshot(params.id!);
-    const busy = db.jobs.open(s.projectId);
+    const busy = db.jobs.open(s.projectId).filter((j) => !KNOWLEDGE_JOB_TYPES.includes(j.type));
     if (busy.length) throw new HttpError(409, `A ${busy[0]!.type} job is still running or waiting for a retry; cancel its work or let it finish first`);
     const { footprints, overwrite } = await toUndo(s, req);
     const a = await api();

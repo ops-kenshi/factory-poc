@@ -14,6 +14,9 @@ How to group:
   in `ignored`, or in `needs_human`. Use only the card ids you are given.
 - Don't duplicate an open work that is listed: if a card belongs to one, put it in `ignored` and name the work.
 
+List the works in the order they should be done: one that others build on comes before them, then the cards' priority.
+They are numbered in that order, and the list of pending works shows it.
+
 Each work: a short `key` of your choice (w1, w2, ...), a `title` in the imperative under 80 characters (it becomes
 the PR title, e.g. "Add SSO login to the sign-in page"), a `summary` of what will be done (2-5 sentences), and a
 `rationale` saying why these cards go together (or "One card." when alone).

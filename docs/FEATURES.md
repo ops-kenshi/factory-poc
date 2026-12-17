@@ -12,7 +12,7 @@ What the current build does, with a screenshot of each screen. For how screens s
 | `<alias> start` / `stop` / `restart` | Runs the daemon in the background, like `colima start` |
 | `<alias> status` | Says whether the daemon is running, and each project's last sync |
 | `<alias> logs [-f]` | Shows the daemon's log |
-| `<alias> snapshot` | Lists what factory changed on ClickUp; tag snapshots and restore them |
+| `<alias> snapshot` | Opens the TUI on its Snapshots screen: lists what factory changed on ClickUp; tag snapshots and restore them |
 | `just preflight` | Checks the machine (`gh`, `tmux`, `claude`) and stores the ClickUp token in the keychain |
 | `just set-alias <name>` | Renames the command |
 
@@ -26,6 +26,22 @@ What the current build does, with a screenshot of each screen. For how screens s
 
 Every change factory makes on ClickUp is recorded as a **footprint**, so a test run can be rolled back with `<alias> snapshot`.
 
+## Sidebar
+
+The TUI has five screens: Factory (the main screen), Snapshots, Logs, Status and Keyboard. The sidebar shows their icons. `ctrl+s` opens it over the screen with their names, `j`/`k` switch, and `ctrl+s`, `enter` or `esc` close it. The screenshots below are from before the sidebar.
+
+- **Logs** follows the daemon's log, as `<alias> logs -f` does. `j`/`k`, `gg` and `G` scroll.
+- **Status** shows whether the daemon is running and each project's last sync, as `<alias> status` does.
+- **Keyboard** lists every key, and changes them. `/` searches, `enter` records a new key by having you press it (or two, one after the other), `a` adds another, `d` removes one and `r` goes back to the default. A key that's already used can be swapped. Changes work at once, for every project. The keys on this page are the defaults.
+
+## Keys
+
+`?` shows the keys that work on the screen you're on, then the general ones. `/` searches them, and `enter` runs the one you're on.
+
+## Search
+
+`ctrl+p` opens a command palette over any screen. It finds the project's cards (by title or description), works, jobs and snapshots, and switches projects and screens. It also runs commands such as Sync now, or Go on a work. `ctrl+n`/`ctrl+p` move in the results, `←`/`→` switch the filter, `ctrl+d`/`ctrl+u` scroll the description, and `ctrl+o` opens a card or PR in the browser.
+
 ## Main screen
 
 The left column has four panels: `1` Project, `2` Jobs, `3` Works, `4` Cards. The detail is on the right (`0`).
@@ -35,7 +51,7 @@ The left column has four panels: `1` Project, `2` Jobs, `3` Works, `4` Cards. Th
 
 ### Works
 
-A pending work shows its summary, its cards, and what `g` will do.
+A pending work shows its summary, its cards, and what `g` will do. The Pending tab has what to do first on top: grouping numbers works in the order they should be done. The other tabs are newest first.
 
 ![A pending work](screenshots/main-works.png)
 

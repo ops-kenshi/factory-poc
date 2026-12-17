@@ -47,6 +47,50 @@ The quiet cursor is the foreground at **14%** on a focused list and **6%** on an
 - **Toggle badges** have no ON/off word. Off is the plain dimmed name with no background. On is bold black on lime. "Wanted but not in effect yet" is bold black on amber, so it never passes for on.
 - **An error that blocks the screen** goes first in the bar, in bold red (`daemon not connected: …`).
 
+## Sidebar
+
+The TUI's screens, in order: Factory, Snapshots, Logs, Status, Keyboard. `ctrl+s` opens it, `j/k` switch (`tui-kit` `sidebar.ts`, `tui` `shell.ts`).
+
+```
+ F  ╭ [1]─Project ────        ╭─────────────╮ ─────
+    │ demo-shop               │ F Factory   │shop
+ S  ╰─────────────────        │             │──────
+                              │ S Snapshots │
+```
+
+- **Collapsed:** 4 columns at the left, no border: a space (or the pill's end), the icon, a space, and a space (or the pill's other end). The terminal draws a Nerd Font icon about 1.5 cells wide, but only before a plain space: with anything else after it, it shrinks. Pick wide icons, as a narrow one leaves more room on its right. Without a Nerd Font, the name's first letter stands in.
+- **Expanded:** while it has the keys, the same items with their names, in a box with the popups' green border. It's as wide as its longest item and lies over the screen, so nothing under it moves.
+- **Keys:** `ctrl+s` opens it. `j/k` move, and the screen switches as you do. `ctrl+s`, `enter` or `esc` close it, staying on that screen. The screen gets no keys while it's open.
+- **The screen you're on** is a pill, as in detail headers: bold black on lime, the toggle-on colour, between the half-circles. The open sidebar's pill is as wide as the box. Without a Nerd Font its ends are square.
+- **While a popup is open** `ctrl+s` does nothing, like the other screen keys.
+- **Screens are kept** once opened: hidden, as you left them. They share the project you're on.
+- **Logs** is the daemon's log file, followed until you scroll up. **Status** is what `<alias> status` prints, refreshed every 3 s.
+
+## Search
+
+`ctrl+p` opens the command palette from any screen (`Modals.palette` in `tui-kit`, `tui` `palette.ts`), after ClickUp's:
+
+```
+╭─ Search ──────────────────────────────────────────╮
+│ › mobile▏                                         │
+├─▄▄▄▄▄─────────────────────────────────────────────┤
+│  All  Cards  Works  Jobs  Projects  Screens  …    │
+├─▀▀▀▀▀─────────────────────────────────────────────┤
+│  DEMO-102 Export button is hidden…  card · …  2hr │
+╰───────────────────────────────────────── 1 of 5 ──╯
+╭─ DEMO-102 Export button is hidden on mobile ──────╮
+│ …it should work on mobile and desktop             │
+╰───────────────────────────────────────────────────╯
+```
+
+- **What's in it:** the current project's cards, works, jobs and snapshots, the projects, the screens, and the commands (sync, regroup, new snapshot, settings, add a project, quit, and go / attach / retry / cancel for the works those keys act on).
+- **Filters** are a row under the search box, between two lines joined to the border. The active one is bold black on the border's green, and half blocks (`▄` above, `▀` below) take it up to both lines, so it's one piece with the border.
+- **Keys:** the search box always has them. `ctrl+n/p` (or `↓`/`↑`) move in the results, `←`/`→` (or `shift+tab` / `tab`) switch the filter, `ctrl+d/u` scroll the box below, `enter` opens or runs, `ctrl+o` opens the card or the work's PR in the browser, `ctrl+w` deletes a word, `esc` closes.
+- **Matching** is fuzzy on titles, as fzf's (`fuzzy.ts`): letters in order, with runs and word starts scoring higher. Descriptions and summaries match whole pieces only, after every title. Matches are bold black on yellow.
+- **Nothing typed:** the two latest cards, works and jobs, then the screens, projects and commands.
+- **The box below** has the result's whole description, starting at the first match. Both boxes have the scroll thumb on their right border when there's more, and keep their height while you type; on a terminal under 22 rows the lower one goes.
+- **Not while a popup or the sidebar is open**, like the other screen keys.
+
 ## Borders
 
 - Rounded borders (`borderStyle: "rounded"`). Dim foreground at rest, green while focused (`focusedBorderColor`).
@@ -61,6 +105,7 @@ The quiet cursor is the foreground at **14%** on a focused list and **6%** on an
 
 - **Name:** bold, on the left of the top border. When a key jumps to the panel, the name starts with that key, `[1]─Sessions`, with the `─` in the border's colour. The detail panel is `0`, the others count from `1`.
 - **Factory's main screen:** `[1]─Project` is a one-row panel at the top of the left column, like lazygit's Status panel: the project, `→` its ClickUp folder, and its repo dim. It doesn't grow when focused, and `enter` opens the project list. Below it are `[2]─Jobs`, `[3]─Works` and `[4]─Cards`; the detail is `[0]`.
+- **Works (`[3]`):** `Pending` is lowest number first, as that's the order to do them in. `Active` and `Done` are newest first.
 - **Jobs (`[2]`):** two tabs, `Pending` (the default: queued, running, waiting to retry) and `Finished` (succeeded, failed, cancelled), switched with `[`/`]` while it's focused. While it isn't focused it's as tall as its tab's list (up to 4 rows), or one dim `Nothing pending.` / `No finished jobs yet.` row; focused, it grows. The footer counts the tab's jobs (`3 pending`, `12 recent`). A row is the job (`Grouping · 9 cards`, `Planning · WO-3`), its mark (spinner, `✓`, red `✗`, amber `?` for a retry), and a dim result where there's one (`0 works · 7 need info · 2 ignored`). Its detail has Overview (the result, Claude session or in the daemon, the runs with time, cost and tmux session), Log (the last run's output) and, for a Claude job, Prompt (what its last run was given: the prompt, then the system prompt under a rule); moving to another job keeps the tab where it has it; `a` attaches to the session while tmux still has it, `r` retries a failed job.
 - **Card tags:** a `Tags` row in the card's Overview, each tag a pill: amber for the needs-info tag (it waits on someone), grey for the others; dim `none` when there are none. ClickUp's own tag colours aren't used (colours come from the theme).
 - **Card comments:** the card detail's second tab is `Comments`, `Comments (n)` once the card has any. They're read when the cursor rests on a card (and again when the tab is opened), newest first, like cards' thread: the author bold cyan on the left, the date and how long ago dim on the right, the text under it, a rule between two joined to the panel's border like the header's (`├───┤`, `Panel.textRules`) with no blank rows around it, `end of thread` at the end. Its text keeps the formatting it has in ClickUp (the daemon reads the comment's rich text): bold, italic, strike, links underlined, inline code and code blocks dim, list items with a dim `•`, `1.`, `☑` or `☐` (indented by level), headers bold, quotes after a dim `│`. Factory's own comments are posted with that formatting (its `[factory]` mark and what to do bold, the questions a list), so they read the same in ClickUp. `J/K` scroll it (and `j/k` in the panel).
@@ -164,7 +209,7 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
 - **Detail box** (`pick`'s `detail`): a second rounded box right under a pick list, same width, with a dim border and no key row. The list is placed by its own height (a third of the way down, like every popup) so it doesn't move as the box changes height from row to row; it moves up only when the box wouldn't fit below. Its title is the row under the cursor, and it shows what that row holds. Settings' list has no `/` filter (six rows) and no repo path.
 - **Editing in the detail box** (`Modals.docked`): settings' box shows the section's fields as its form lists them (label, value dim), and `enter` ("edit") edits them there: the list stays where it was, unfocused (dim border, no key row, `▶` still on the section), and the form, its text fields, pickers, messages and the saving spinner all open in the box under it, focused. Save or esc gives the list back. The ClickUp folder row is the exception: the folder browser is too wide for the box, so it and the statuses form after it open as popups.
 - **Screen keys are off while a popup is up**, apart from quit.
-- **List jumps** (`tui-kit` `jump.ts`), as in vim, wherever `j/k` move a cursor (the main screen's lists and the card's comments, the snapshot screen's footprints, every pick list and the tree): `gg` to the top, `G` to the bottom, `ctrl+d` / `ctrl+u` five rows down / up. A first `g` waits 400 ms for the second; on the main screen a lone `g` still means go on a work, a moment later. Not in a filter or text field, where letters are typed (`ctrl+u` clears a text field).
+- **List jumps** (`tui-kit` `keymap.ts`), as in vim, wherever `j/k` move a cursor (the main screen's lists and the card's comments, the snapshot screen's footprints, every pick list and the tree): `gg` to the top, `G` to the bottom, `ctrl+d` / `ctrl+u` five rows down / up. A first `g` waits 400 ms for the second; on the main screen a lone `g` still means go on a work, a moment later. Not in a filter or text field, where letters are typed (`ctrl+u` clears a text field).
 - **Tree** (`Modals.tree`), like lazygit's file tree, for anything picked from a hierarchy: one column, up to 110 wide. Each item is a row indented two cells per level, with a dim `▼` (its children shown under it) or `▶` (hidden) before an item that has children, then its icon (`tui-kit` `icons.ts`, Nerd Font only), its name, and its tag dim at the row's right edge (`git · main`, `2 lists`). Items you can't pick are dim. The cursor row has the quiet background, as in a panel's list (no `▶` cursor here: `▶` means closed). Where the cursor's item is shows dim at the right end of the top border, and its row number (`4 of 309`) at the right end of the bottom one. Keys: `j/k` move (and the list jumps), `l` opens an item (once open, steps onto its first child), `h` closes it (once closed, steps out to its parent), `enter` picks (or opens / closes what can't be picked), `/` filters what's shown (a match keeps the rows it sits in; the cursor goes to the first match). In the filter, `ctrl+n/p` move and `esc` goes back to the list, keeping the filter; in the list, `esc` clears a filter first, then goes back. An item that loads shows `loading…` under it until its children come.
   - **Folders** (`Modals.browse`): the folder you're in is the top row, open (enter on it picks it); its folders under it with folder icons (open or closed), repos tagged `git · <branch>`, and its files dim with an icon by kind (TypeScript, Python, Markdown, shell…). `h` on the top row moves up to its parent, the cursor on the folder you came from. `.` dotfiles, `~` home, `t` type a path (from the folder under the cursor).
   - **ClickUp** (onboarding and settings): workspaces, their spaces, their folders (enter picks one; tagged with their list count) and each folder's lists under it, dim. The workspace starts open when there's only one. A space's icon is in the space's own ClickUp colour when ClickUp sends one (`#rrggbb`, checked), else dim: the one colour on screen that comes from data, not the theme.
@@ -181,10 +226,13 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
 
 ## Keys
 
-Lazygit's, so the look and the hands agree:
+Lazygit's, so the look and the hands agree. These are the defaults; the Keyboard screen changes them:
 
 | Key | Does |
 |---|---|
+| `ctrl+p` | search: go to or run anything |
+| `?` | the keys that work here, searchable |
+| `ctrl+s` | the sidebar: `j/k` switch screens, `ctrl+s` / `enter` / `esc` close it |
 | `0` / `1` / `2` | focus the detail panel / a section, by the `[n]` in its title |
 | `h` / `l` | the left column / the detail panel, stopping at the edges |
 | `tab` | into the detail panel and back |
@@ -196,6 +244,27 @@ Lazygit's, so the look and the hands agree:
 | `enter` | in a list: open |
 | `/` / `esc` | filter / clear |
 | `q` | quit |
+
+**In code**, no screen or popup looks for a key by name, except the ones that can't be changed (`enter`, `esc`, `tab`, the arrows, `backspace`, `ctrl+c`):
+- **A new key** is a row in `tui-kit` `actions.ts`: an id, a name, where it works and its default keys. A test fails when two clash or one isn't used.
+- **`MODES`** there says which places work together. Two actions may share a key only when they're never in the same mode.
+- **Screens** get action ids (`act`), not keypresses. `Keys` turns one into the other, and waits 400 ms after a press that may be the first of two.
+- **Every key shown** (bars, popup key rows, `[n]` in titles, sentences) comes from `keymap.hint`, `pair` or `say`, and is drawn again on `keymap.onChange`.
+
+## Keys popup
+
+`?` on any screen opens its keys (`Modals.help`), after lazygit's: a section for the screen, then **General** (moving, and what works on every screen). A section's name is bold green. A row is the action's keys, with the ones that can't be changed dim, then its name. `j/k` move, `/` searches as in the tree (`esc` keeps the search, a second `esc` clears it), and `enter` runs the row. `?` or `esc` close it. A screen's own `enter` and `tab` are listed from its `fixed`; `enter` on those only closes the popup. It keeps its height while you search.
+
+## Keyboard screen
+
+Every action in a table: its name, where it works (dim) and its keys, with the ones that can't be changed dim after them (`tui` `keyboard-screen.ts`). An amber `•` on the right marks one that isn't the default.
+
+- **Search:** `/` types in the row above the table, as in the tree. Every word has to be in the name, the place or the keys, and is marked. `ctrl+n/p` move while typing. `esc` goes back to the list and keeps the search; `esc` in the list clears it.
+- **Keys:** `enter` changes a key, `a` adds one, `d` removes one, `r` goes back to the default, `R` does that for all of them after a question. With several keys, `enter` and `d` ask which.
+- **Recording** (`Modals.record`), as in VS Code: a popup shows each press as a lime pill, two at most, and a third starts over. Under them: `free`, what uses the key (amber), or why it can't be one (red). `enter` saves and `esc` cancels.
+- **A key that's taken:** an amber question. A change swaps the two; an added key is taken from the other action, if that has another. When a swap would clash somewhere else, nothing changes and a popup says why.
+- **The sidebar and Quit** always keep a key, so you can't lock yourself out.
+- **Saved** in `~/.config/factory/config.json` under `keys`, only what differs from the defaults. What can't be read there is left out.
 
 ## Snapshot screen (`<alias> snapshot`)
 
@@ -225,11 +294,15 @@ What factory changed on ClickUp for a project, like `git log --decorate`:
 The kit is `packages/tui-kit`:
 - `theme.ts`: the palette, `initTheme`;
 - `panel.ts`: borders, titles, tabs, thumbs, joined rules and footers;
+- `sidebar.ts`: the sidebar of screens;
+- `actions.ts` and `keymap.ts`: what every key does, and the changes to it;
+- `full-keys.ts`: asks the terminal for keys such as `ctrl+shift+n` as they are;
+- `fuzzy.ts`: fuzzy matching;
 - `list.ts`: `RowList`, plus the 150 ms ticker for spinners and scrolling titles;
 - `log.ts`: `OutputLog`;
 - `bar.ts`: the bottom bar;
 - `popup.ts`: the popup box;
-- `modals.ts`: popups that ask and resolve with the answer (pick list, several choices, text field, confirm, message, busy, tree and folder browser), one at a time;
+- `modals.ts`: popups that ask and resolve with the answer (pick list, several choices, text field, confirm, message, busy, tree, folder browser, command palette and key recorder), one at a time;
 - `browse.ts`: what the folder browser lists (folders first, repos and their branch);
 - `text.ts`: pills, marks, the time column and `plain()` for untrusted text.
 
@@ -248,5 +321,7 @@ The kit is `packages/tui-kit`:
 | Search (`/` filter, highlighted matches) | -- | `/` filters pick lists; no highlight yet | `/` filters pick lists; no highlight yet |
 
 The main screen's work detail has Overview (with the stage strip), Log (the newest run's output, refreshed every 2 s) and Plan tabs; `g`, `x` and `r` confirm in amber popups, and `a` suspends the screen for `tmux attach`.
+
+The Logs, Status and Keyboard screens follow the palette, borders, bar, list and key rules; they have no detail panel or tabs. Only Keyboard has a `/` filter.
 
 Onboarding and settings are popups over the main screen (`tui-kit/src/modals.ts`: pick lists, text fields, confirmations, a busy spinner), so they have no panels of their own.

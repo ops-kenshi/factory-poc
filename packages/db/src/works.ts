@@ -91,6 +91,11 @@ export function worksRepo(sqlite: Database) {
       return rows.filter((r) => !opts.status || opts.status.includes(r.status)).map(toWork);
     },
 
+    // The project whose works changed last.
+    lastActiveProject(): string | null {
+      return sqlite.query<{ project_id: string }, []>("SELECT project_id FROM works ORDER BY updated_at DESC LIMIT 1").get()?.project_id ?? null;
+    },
+
     setStatus(id: string, status: WorkStatus, waitingReason: string | null = null, now = Date.now()): void {
       sqlite.query("UPDATE works SET status = ?, waiting_reason = ?, updated_at = ? WHERE id = ?").run(status, waitingReason, now, id);
     },

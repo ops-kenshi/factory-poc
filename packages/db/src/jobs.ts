@@ -136,6 +136,11 @@ export function jobsRepo(sqlite: Database) {
       return sqlite.query<JobRow, [string]>("SELECT * FROM jobs WHERE work_id = ? ORDER BY created_at, rowid").all(workId).map(toJob);
     },
 
+    // When the last prune of a scope ("global" or a project's id) was queued.
+    lastPrune(scope: string): number | null {
+      return sqlite.query<{ at: number | null }, [string]>("SELECT MAX(created_at) AS at FROM jobs WHERE type = 'prune' AND json_extract(payload_json, '$.scope') = ?").get(scope)!.at;
+    },
+
     // Newest first.
     recent(projectId: string, limit = 20): Job[] {
       return sqlite
@@ -144,7 +149,7 @@ export function jobsRepo(sqlite: Database) {
         .map(toJob);
     },
 
-    // Takes the oldest due queued job that fits a free pool slot and whose work has no other job leased; leases it
+    // Learn and prune jobs come after all others, and a learn job doesn't hold up its work. Takes the oldest due queued job that fits a free pool slot and whose work has no other job leased; leases it
     // to `holder` and starts its run. Call inside a transaction.
     claim(holder: string, slots: { agent: number; shell: number }, o: { now?: number; leaseMs: number; dir: (runId: string) => string }) {
       const now = o.now ?? Date.now();
@@ -154,8 +159,8 @@ export function jobsRepo(sqlite: Database) {
       const candidates = sqlite
         .query<JobRow, [number]>(
           `SELECT * FROM jobs j WHERE state = 'queued' AND not_before <= ?
-             AND (work_id IS NULL OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.work_id = j.work_id AND o.state = 'leased'))
-           ORDER BY created_at`,
+             AND (work_id IS NULL OR NOT EXISTS (SELECT 1 FROM jobs o WHERE o.work_id = j.work_id AND o.state = 'leased' AND o.type <> 'learn'))
+           ORDER BY type IN ('learn', 'prune'), created_at`,
         )
         .all(now);
       const row = candidates.find((j) => (isAgentJob(j.type) ? busyAgent < slots.agent : busyShell < slots.shell));

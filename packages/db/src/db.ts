@@ -5,6 +5,7 @@ import { cursorsRepo } from "./cursors.ts";
 import { eventsRepo } from "./events.ts";
 import { footprintsRepo } from "./footprints.ts";
 import { jobsRepo } from "./jobs.ts";
+import { knowledgeRepo } from "./knowledge.ts";
 import { MIGRATIONS } from "./migrations.ts";
 import { projectsRepo } from "./projects.ts";
 import { settingsRepo } from "./settings.ts";
@@ -34,13 +35,14 @@ export function openDb(path: string) {
   sqlite.exec("PRAGMA foreign_keys = ON");
   sqlite.exec("PRAGMA busy_timeout = 5000");
   migrate(sqlite);
+  const settings = settingsRepo(sqlite);
   return {
     sqlite,
     // Runs fn in one transaction; nested calls join the outer one.
     tx: <T>(fn: () => T): T => sqlite.transaction(fn)(),
     close: () => sqlite.close(),
     projects: projectsRepo(sqlite),
-    settings: settingsRepo(sqlite),
+    settings,
     cards: cardsRepo(sqlite),
     sync: syncRepo(sqlite),
     events: eventsRepo(sqlite),
@@ -49,6 +51,7 @@ export function openDb(path: string) {
     jobs: jobsRepo(sqlite),
     timers: timersRepo(sqlite),
     footprints: footprintsRepo(sqlite),
+    knowledge: knowledgeRepo(sqlite, settings),
   };
 }
 

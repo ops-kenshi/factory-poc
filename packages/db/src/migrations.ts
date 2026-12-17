@@ -1,3 +1,18 @@
+// The first entry of the knowledge store, in the user's words.
+const FIRST = {
+  kind: "context",
+  title: "What knowledge is for",
+  summary: "When deciding whether to add, keep or archive an entry.",
+  body: [
+    "Knowledge's point is to improve the factory's efficiency over time, not to bloat it.",
+    "It is completely fine for an execution to generate no new knowledge: we can still look at the logs and histories to look up past occurrences.",
+  ].join("\n\n"),
+  jobs: ["learn", "prune"],
+  pinned: true,
+  archived: false,
+};
+const quoted = (v: unknown) => `'${JSON.stringify(v).replaceAll("'", "''")}'`;
+
 // Schema changes, in order. PRAGMA user_version holds how many have run; never edit one that has shipped, add a new
 // one. Tables arrive with the milestones that use them.
 export const MIGRATIONS: string[] = [
@@ -219,5 +234,48 @@ export const MIGRATIONS: string[] = [
     WHEN triage_at IS NOT NULL AND triage_at < date_updated
       AND EXISTS (SELECT 1 FROM footprints f WHERE f.project_id = cards.project_id AND f.card_id = cards.id AND f.at >= cards.triage_at)
     THEN triage_at ELSE date_updated END;
+  `,
+  // 6: the knowledge store (docs/KNOWLEDGE.md): entries, their history, and which runs got which. It starts with one
+  // entry, for the runs that write to it.
+  `
+  CREATE TABLE knowledge(
+    id TEXT PRIMARY KEY,
+    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL CHECK (kind IN ('context', 'script', 'limitation')),
+    content_json TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    seen INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    reviewed_at INTEGER,
+    CHECK (kind <> 'limitation' OR project_id IS NULL)
+  );
+  CREATE TABLE knowledge_changes(
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    id TEXT NOT NULL UNIQUE,
+    entry_id TEXT NOT NULL,
+    project_id TEXT REFERENCES projects(id) ON DELETE CASCADE,
+    action TEXT NOT NULL,
+    actor TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    before_json TEXT,
+    after_json TEXT NOT NULL,
+    state TEXT NOT NULL CHECK (state IN ('applied', 'proposed', 'approved', 'rejected')),
+    work_id TEXT,
+    run_id TEXT,
+    at INTEGER NOT NULL
+  );
+  CREATE INDEX knowledge_changes_scope ON knowledge_changes(project_id, seq);
+  CREATE TABLE knowledge_uses(
+    entry_id TEXT NOT NULL REFERENCES knowledge(id) ON DELETE CASCADE,
+    run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+    called INTEGER NOT NULL DEFAULT 0,
+    at INTEGER NOT NULL,
+    PRIMARY KEY(entry_id, run_id)
+  );
+  INSERT INTO knowledge(id, project_id, kind, content_json, created_by, created_at, updated_at)
+    VALUES ('what-knowledge-is-for', NULL, 'context', ${quoted(FIRST)}, 'user', unixepoch() * 1000, unixepoch() * 1000);
+  INSERT INTO knowledge_changes(id, entry_id, project_id, action, actor, reason, after_json, state, at)
+    VALUES ('what-knowledge-is-for', 'what-knowledge-is-for', NULL, 'add', 'user', 'The first entry.', ${quoted(FIRST)}, 'applied', unixepoch() * 1000);
   `,
 ];

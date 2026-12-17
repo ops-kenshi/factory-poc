@@ -148,3 +148,20 @@ export function applySettingsPatch(current: Settings, patch: unknown): Settings 
   if (!parsed.success) throw new SettingsError(prettifyError(parsed.error));
   return parsed.data;
 }
+
+// One setting that changed, as `<section>.<key>`.
+export interface SettingChange {
+  key: string;
+  before: unknown;
+  after: unknown;
+}
+
+export function settingChanges(before: Settings, after: Settings): SettingChange[] {
+  return SETTINGS_SECTIONS.flatMap((section) => {
+    const a = before[section] as Record<string, unknown>;
+    const b = after[section] as Record<string, unknown>;
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])]
+      .filter((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k]))
+      .map((k) => ({ key: `${section}.${k}`, before: a[k] ?? null, after: b[k] ?? null }));
+  });
+}

@@ -2,8 +2,8 @@
 //
 //   GET    /knowledge?project=            the global entries and the project's, presets and archived ones too, with how
 //                                         often each was used; and what waits for you (KnowledgeList)
-//   POST   /knowledge {scope, kind, title, summary?, body, jobs?}   a new entry, pinned unless told otherwise
-//   PATCH  /knowledge/:id {title?, summary?, body?, jobs?, pinned?, archived?}
+//   POST   /knowledge {scope, kind, title, summary?, body, jobs?, reason?}   a new entry, pinned unless told otherwise
+//   PATCH  /knowledge/:id {title?, summary?, body?, jobs?, pinned?, archived?, reason?}
 //   GET    /knowledge/changes?scope=&limit=   the history, newest first
 //   POST   /knowledge/changes/:id/approve     409 when what it changes isn't as it was any more
 //   POST   /knowledge/changes/:id/reject
@@ -21,6 +21,8 @@ import {
   type KnowledgeEntry,
   type KnowledgeList,
   sameContent,
+  settingChanges,
+  type Settings,
   settingKeyOf,
 } from "@factory/core";
 import { type Db, KnowledgeConflict } from "@factory/db";
@@ -39,9 +41,10 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
     return v;
   };
   const changed = (projectId: string | null, payload: Record<string, unknown>) => log.append({ kind: "knowledge.changed", source: "api", projectId, payload });
-  const settingsChanged = (projectId: string | null, entryIds: string[]) => {
+  const settingsOf = (projectId: string | null) => (projectId ? db.settings.get(projectId) : null);
+  const settingsChanged = (projectId: string | null, entryIds: string[], before: Settings | null) => {
     const sections = [...new Set(entryIds.flatMap((id) => settingKeyOf(id)?.split(".")[0] ?? []))];
-    if (projectId && sections.length) log.append({ kind: "settings.changed", source: "api", projectId, payload: { sections } });
+    if (projectId && before && sections.length) log.append({ kind: "settings.changed", source: "api", projectId, payload: { sections, changes: settingChanges(before, db.settings.get(projectId)) } });
   };
   const guarded = <T>(fn: () => T): T => {
     try {
@@ -50,6 +53,11 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
       if (err instanceof KnowledgeConflict) throw new HttpError(409, err.message);
       throw err;
     }
+  };
+  const reasonOf = (b: Record<string, unknown>): string => {
+    if (b.reason === undefined) return "";
+    if (typeof b.reason !== "string" || b.reason.length > 400) throw new HttpError(400, "reason must be text of at most 400 characters");
+    return b.reason.trim();
   };
   // `b`'s fields over `base`, checked.
   const content = (b: Record<string, unknown>, base: KnowledgeContent, projectId: string | null): KnowledgeContent => {
@@ -90,7 +98,7 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
     if (!kind) throw new HttpError(400, `kind must be one of ${KNOWLEDGE_KINDS.join(", ")}`);
     const after = content(b, { kind, title: "", summary: "", body: "", jobs: [], pinned: true, archived: false }, projectId);
     const c = guarded(() => {
-      const c = db.knowledge.write({ entryId: null, projectId, action: "add", before: null, after, reason: "", proposed: false }, { actor: "user" });
+      const c = db.knowledge.write({ entryId: null, projectId, action: "add", before: null, after, reason: reasonOf(b), proposed: false }, { actor: "user" });
       changed(projectId, { entryId: c.entryId, action: c.action });
       return c;
     });
@@ -102,10 +110,12 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
     if (id.startsWith("preset:")) throw new HttpError(409, "A preset is changed in factory's repo: packages/daemon/prompts");
     const entry = db.knowledge.get(id);
     if (!entry) throw new HttpError(404, "No such entry");
-    const after = content(await body(req), entry, entry.projectId);
+    const b = await body(req);
+    const reason = reasonOf(b);
+    const after = content(b, entry, entry.projectId);
     if (sameContent(entry, after)) return json(entry);
     guarded(() => {
-      db.knowledge.write({ entryId: id, projectId: entry.projectId, action: actionOf(entry, after), before: contentOf(entry), after, reason: "", proposed: false }, { actor: "user" });
+      db.knowledge.write({ entryId: id, projectId: entry.projectId, action: actionOf(entry, after), before: contentOf(entry), after, reason, proposed: false }, { actor: "user" });
       changed(entry.projectId, { entryId: id, action: actionOf(entry, after) });
     });
     return json(db.knowledge.get(id));
@@ -125,9 +135,10 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
   route("POST", "/knowledge/changes/:id/approve", ({ params }) => {
     const c = proposal(params.id!);
     const applied = guarded(() => {
+      const before = settingsOf(c.projectId);
       const applied = db.knowledge.approve(c);
       changed(c.projectId, { entryId: c.entryId, action: "approve" });
-      settingsChanged(c.projectId, [c.entryId]);
+      settingsChanged(c.projectId, [c.entryId], before);
       return applied;
     });
     return json(applied);
@@ -151,10 +162,11 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
   route("POST", "/knowledge/restore", async ({ req }) => {
     const p = await point(req);
     const steps = guarded(() => {
+      const before = settingsOf(p.projectId);
       const ids = db.knowledge.restorePlan(p.projectId, p.seq).map((s) => s.entryId);
       const steps = db.knowledge.restore(p.projectId, p.seq);
       if (steps) changed(p.projectId, { action: "restore", seq: p.seq, changes: steps });
-      settingsChanged(p.projectId, ids);
+      settingsChanged(p.projectId, ids, before);
       return steps;
     });
     return json({ changes: steps });

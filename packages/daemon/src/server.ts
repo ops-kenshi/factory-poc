@@ -3,15 +3,16 @@
 //   GET   /health
 //   GET   /projects                      POST /projects {name, repoPath, repoUrl?, settings?}
 //   GET   /projects/:id
-//   GET   /projects/:id/settings         PATCH /projects/:id/settings {<section>: {...}}
+//   GET   /projects/:id/settings         PATCH /projects/:id/settings?why= {<section>: {...}}
+//   GET   /projects/:id/settings/history?limit=   its settings.changed events, newest first
 //   GET   /projects/:id/cards?status=
 //   GET   /projects/:id/sync             POST /projects/:id/sync   (sync now; waits for it)
-//   GET   /events?after=&project=&limit=
+//   GET   /events?after=&project=&limit=   oldest first; with last=n instead of after, the newest n, newest first
 //   GET   /events/stream?after=&project=   (SSE; Last-Event-ID resumes)
 //   POST  /daemon/stop
 //
 // The API is a plain fetch handler, so tests call it without opening a port.
-import { applySettingsPatch, defaultSettings, type FactoryEvent, type Health, SettingsError } from "@factory/core";
+import { applySettingsPatch, defaultSettings, type FactoryEvent, type Health, settingChanges, SettingsError } from "@factory/core";
 import type { Db } from "@factory/db";
 import type { Server } from "bun";
 import { existsSync, statSync } from "node:fs";
@@ -115,9 +116,10 @@ export function createApi(o: ApiOptions): Handler {
 
   route("GET", "/projects/:id/settings", ({ params }) => json(db.settings.get(project(params.id!).id)));
 
-  route("PATCH", "/projects/:id/settings", async ({ req, params }) => {
+  route("PATCH", "/projects/:id/settings", async ({ req, url, params }) => {
     const id = project(params.id!).id;
     const patch = await body(req);
+    const why = url.searchParams.get("why")?.slice(0, 400);
     const before = db.settings.get(id);
     const next = applySettingsPatch(before, patch);
     const changed = db.tx(() => {
@@ -125,12 +127,16 @@ export function createApi(o: ApiOptions): Handler {
       if (db.knowledge.settingsSaved(id, before, next)) log.append({ kind: "knowledge.changed", source: "api", projectId: id });
       // A new folder: read it from the start.
       if (sections.includes("clickup")) db.sync.reset(id, SOURCE);
-      if (sections.length) log.append({ kind: "settings.changed", source: "api", projectId: id, payload: { sections } });
+      if (sections.length) log.append({ kind: "settings.changed", source: "api", projectId: id, payload: { sections, changes: settingChanges(before, next), ...(why ? { why } : {}) } });
       return sections;
     });
     projects.settingsChanged(id, changed);
     return json(next);
   });
+
+  route("GET", "/projects/:id/settings/history", ({ url, params }) =>
+    json(db.events.latest({ projectId: project(params.id!).id, kind: "settings.changed", limit: Math.min(num(url.searchParams.get("limit"), 50), 1000) })),
+  );
 
   route("GET", "/projects/:id/cards", ({ url, params }) =>
     json(db.cards.list(project(params.id!).id, { status: url.searchParams.get("status") ?? undefined })),
@@ -152,6 +158,7 @@ export function createApi(o: ApiOptions): Handler {
 
   route("GET", "/events", ({ url }) => {
     const q = url.searchParams;
+    if (q.has("last")) return json(db.events.latest({ projectId: q.get("project") ?? undefined, limit: Math.min(num(q.get("last"), 50), 1000) }));
     return json(
       db.events.after(num(q.get("after"), 0), {
         projectId: q.get("project") ?? undefined,

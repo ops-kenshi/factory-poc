@@ -69,6 +69,14 @@ export function eventsRepo(sqlite: Database) {
       return rows.map(toEvent);
     },
 
+    // The newest events, newest first.
+    latest(o: { projectId?: string; kind?: string; limit: number }): FactoryEvent[] {
+      return sqlite
+        .query<Row, [string | null, string | null, number]>("SELECT * FROM events WHERE (?1 IS NULL OR project_id = ?1) AND (?2 IS NULL OR kind = ?2) ORDER BY seq DESC LIMIT ?3")
+        .all(o.projectId ?? null, o.kind ?? null, o.limit)
+        .map(toEvent);
+    },
+
     // How a run ended: its run.succeeded or run.failed event, if it has one.
     runEnd(runId: string): FactoryEvent | null {
       const r = sqlite

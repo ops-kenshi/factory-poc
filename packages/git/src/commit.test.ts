@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { changedSince, commitAll, diffStat, git, headSha, undoCommitsSince } from "./index.ts";
+import { committedSince, commitAll, diffStat, git, headSha, undoCommitsSince } from "./index.ts";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
@@ -45,13 +45,14 @@ test("commitAll commits everything but the excluded files, and nothing when ther
   expect(await commitAll(dir, "again", [".env"])).toBeNull();
 });
 
-test("changedSince and diffStat compare with where the branch left the base", async () => {
+test("committedSince and diffStat compare with where the branch left the base", async () => {
   const dir = await repo();
   await git(dir, "switch", "-q", "-c", "work");
-  expect(await changedSince(dir, "main")).toBe(false);
+  expect(await committedSince(dir, "main")).toBe(false);
   writeFileSync(join(dir, "b.txt"), "b\n");
-  expect(await changedSince(dir, "main")).toBe(true);
+  // Not committed yet, as a file copied into a worktree never is.
+  expect(await committedSince(dir, "main")).toBe(false);
   await commitAll(dir, "b");
-  expect(await changedSince(dir, "main")).toBe(true);
+  expect(await committedSince(dir, "main")).toBe(true);
   expect(await diffStat(dir, "main")).toContain("b.txt");
 });

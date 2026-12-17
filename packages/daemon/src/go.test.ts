@@ -301,3 +301,70 @@ test("a daemon restarted mid-stage finishes the run it left, and closes finished
   expect(killed).toEqual([plan.session]);
   expect(sessions.has(started[1]!.session)).toBe(true);
 });
+
+// Development, after a planning that went fine.
+async function development() {
+  await api(`/works/${work.id}/go`, { method: "POST" });
+  await until(() => started.length === 1, "planning");
+  writeFileSync(noteFile(started[0]!), "plan");
+  done(started[0]!);
+  await until(() => started.length === 2, "development");
+  return started[1]!;
+}
+const refuse = (spec: AgentSpec, commands: string[], result = "") => {
+  const permission_denials = commands.map((command) => ({ tool_name: "Bash", tool_input: { command } }));
+  writeFileSync(join(spec.dir, "events.jsonl"), `${JSON.stringify({ type: "result", is_error: false, result, permission_denials })}\n`);
+  writeFileSync(join(spec.dir, "exit_code"), "0");
+};
+
+test("a development that wasn't allowed its commands waits at once and says which; allowing them lets the retry run", async () => {
+  const dev = await development();
+  expect(dev.prompt).toContain("Nobody is there to approve a command");
+  refuse(dev, ["npm --version", "nvm use 22", "npm install --prefix frontend"], "I couldn't run npm.");
+  await until(() => current().status === "waiting", "the work to wait");
+  expect(current().waitingReason).toBe("Development failed: It changed nothing, and wasn't allowed to run `npm --version`, `nvm use 22`, `npm install --prefix frontend`");
+  const job = daemon.db.jobs.ofWork(work.id).find((j) => j.type === "development")!;
+  expect(job).toMatchObject({ state: "failed", attempts: 1 });
+  expect(job.lastError).toContain("I couldn't run npm.");
+
+  const choices = await read<{ label: string; rules: string[] }[]>(api(`/jobs/${job.id}/refused`));
+  expect(choices.map((c) => c.label)).toEqual(["npm --version", "npm install …"]);
+  const agent = { allowBash: choices.flatMap((c) => c.rules), path: [home] };
+  expect((await api(`/projects/${project.id}/settings`, { method: "PATCH", body: JSON.stringify({ agent }) })).status).toBe(200);
+  expect(await read<unknown[]>(api(`/jobs/${job.id}/refused`))).toEqual([]);
+  await api(`/works/${work.id}/retry`, { method: "POST" });
+  // Being stuck also started a learn run, which has the one agent slot until it ends.
+  await until(() => started.length === 3, "the learn run");
+  expect(started[2]!.title).toStartWith("learning");
+  done(started[2]!);
+  await until(() => started.filter((s) => s.title.includes("development")).length === 2, "the retry");
+  const again = started.findLast((s) => s.title.includes("development"))!;
+  expect((again.claude.settings as { permissions: { allow: string[] } }).permissions.allow).toContain("Bash(npm install *)");
+  expect(again.path).toEqual([home]);
+});
+
+test("a development that says it's blocked isn't committed or retried, even with part of it done", async () => {
+  const dev = await development();
+  writeFileSync(join(dev.cwd, "half.txt"), "half\n");
+  writeFileSync(noteFile(dev), "BLOCKED: Node 22 isn't installed\n\nInstall it.");
+  done(dev);
+  await until(() => current().status === "waiting", "the work to wait");
+  expect(current().waitingReason).toBe("Development failed: Blocked: Node 22 isn't installed");
+  expect((await git(dev.cwd, "log", "--format=%s", "main..HEAD")).out).toBe("");
+  expect(existsSync(join(dev.cwd, "half.txt"))).toBe(true);
+  expect(existsSync(noteFile(dev))).toBe(true);
+});
+
+test("the test command finds the project's tools first", async () => {
+  const bin = join(home, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "my-tests"), "#!/bin/sh\nexit 0\n");
+  chmodSync(join(bin, "my-tests"), 0o755);
+  await api(`/projects/${project.id}/settings`, { method: "PATCH", body: JSON.stringify({ agent: { testCommand: "my-tests", path: [bin] } }) });
+  const dev = await development();
+  writeFileSync(join(dev.cwd, "feature.txt"), "x\n");
+  done(dev);
+  await until(() => started.length === 3, "testing");
+  done(started[2]!);
+  await until(() => current().status === "delivered", "delivery");
+});

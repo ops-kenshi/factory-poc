@@ -32,7 +32,10 @@ export interface MachineConfig {
 }
 
 // The keys config.json can hold.
-export type ConfigFile = Partial<Omit<MachineConfig, "home">>;
+export type ConfigFile = Partial<Omit<MachineConfig, "home">> & {
+  // The TUI's keys that were changed, by action (packages/tui-kit/src/actions.ts). Only the TUI reads them.
+  keys?: Record<string, string[]>;
+};
 
 type Env = Record<string, string | undefined>;
 

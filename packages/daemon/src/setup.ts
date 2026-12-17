@@ -7,10 +7,11 @@
 //   POST  /setup/repo/inspect {path}                        root, remote, base branch, test command guess
 //   POST  /setup/repo/clone-plan {url, folder}              whether folder is empty, or what clearing it would move
 //   POST  /setup/repo/clone {url, path, clear?}             clones into path; with clear, its things are moved aside
-//   POST  /setup/worktree/try {repoPath, worktree, base?}   a throwaway worktree, timed, then removed
+//   POST  /setup/worktree/try {repoPath, worktree, base?, path?}   a throwaway worktree, timed, then removed
 import { type ClickUp, TokenError } from "@factory/clickup";
 import { guessStatuses } from "@factory/core";
 import { baseRef, clonePlan, cloneRepo, inspectRepo, RepoError, tryWorktree } from "@factory/git";
+import { toolDirs, toolEnv } from "./commands.ts";
 import { body, HttpError, json, type RouteFn } from "./server.ts";
 
 const str = (v: unknown, name: string): string => {
@@ -78,6 +79,7 @@ export function setupRoutes(route: RouteFn, clickup: () => Promise<ClickUp>, o: 
         copy: strings(w.copy),
         setup: typeof w.setup === "string" ? w.setup : "",
         teardown: typeof w.teardown === "string" ? w.teardown : "",
+        env: toolEnv(toolDirs(strings(b.path))),
         base,
       });
     });

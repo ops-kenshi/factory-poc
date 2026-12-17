@@ -13,6 +13,8 @@ export interface WorktreeOptions {
   copy: string[];
   setup: string;
   teardown: string;
+  // More environment for the setup and teardown commands.
+  env?: Record<string, string>;
 }
 
 export interface Step {
@@ -92,7 +94,7 @@ export async function addWorktree(
   steps.push({ name: "copy files", ok: true, ms: Math.round(performance.now() - began), output: copied.join("\n") });
 
   if (o.setup.trim()) {
-    const setup = await shell(o.setup, path, hookEnv(root, path, o.branch));
+    const setup = await shell(o.setup, path, { ...hookEnv(root, path, o.branch), ...o.env });
     steps.push({ name: "setup", ok: setup.ok, ms: setup.ms, output: setup.out });
     if (!setup.ok) throw new WorktreeError(`The setup command failed (exit ${setup.code})`, steps);
   }
@@ -103,11 +105,11 @@ export async function addWorktree(
 export async function removeWorktree(
   root: string,
   path: string,
-  o: { teardown?: string; branch?: string; deleteBranch?: boolean } = {},
+  o: { teardown?: string; env?: Record<string, string>; branch?: string; deleteBranch?: boolean } = {},
 ): Promise<Step[]> {
   const steps: Step[] = [];
   if (o.teardown?.trim() && existsSync(path)) {
-    const t = await shell(o.teardown, path, hookEnv(root, path, o.branch ?? ""));
+    const t = await shell(o.teardown, path, { ...hookEnv(root, path, o.branch ?? ""), ...o.env });
     steps.push({ name: "teardown", ok: t.ok, ms: t.ms, output: t.out });
   }
   // --force: git counts the copied files as changes.
@@ -144,6 +146,6 @@ export async function tryWorktree(
     error = err instanceof Error ? err.message : String(err);
   }
   const ms = steps.reduce((n, s) => n + s.ms, 0);
-  const cleanup = await removeWorktree(root, path, { teardown: o.teardown, branch, deleteBranch: true });
+  const cleanup = await removeWorktree(root, path, { teardown: o.teardown, env: o.env, branch, deleteBranch: true });
   return { ok: !error, ms, steps: [...steps, ...cleanup], error };
 }

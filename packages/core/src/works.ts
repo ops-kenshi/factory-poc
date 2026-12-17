@@ -186,3 +186,9 @@ export function validateWorkCreation(
   }
   return errors.length ? { ok: false, errors } : { ok: true, value: v };
 }
+
+// A command a run was refused, as you'd allow it: what it's called in the list, and its permission rules.
+export interface AllowChoice {
+  label: string;
+  rules: string[];
+}

@@ -247,7 +247,7 @@ export function worktreeFields(m: Modals, draft: Settings, client: DaemonClient,
           last = await m.busy(
             "Worktree",
             "Creating a throwaway worktree…",
-            client.post<WorktreeTry>("/setup/worktree/try", { repoPath: repoPath(), base: draft.git.baseBranch || undefined, worktree: w }, 15 * 60_000),
+            client.post<WorktreeTry>("/setup/worktree/try", { repoPath: repoPath(), base: draft.git.baseBranch || undefined, worktree: w, path: draft.agent.path }, 15 * 60_000),
           );
         } catch (err) {
           await m.message("Worktree", [[{ text: plain(errText(err)), fg: theme.failure }]]);
@@ -294,6 +294,10 @@ export function basicsFields(m: Modals, draft: Settings): Field[] {
     }),
     listField(m, "Extra Bash rules", () => draft.agent.allowBash, (v) => (draft.agent.allowBash = v), [
       [dimSeg("Permission rules for agent runs, e.g. Bash(just lint *). Separate with commas.")],
+    ]),
+    listField(m, "Folders first on PATH", () => draft.agent.path, (v) => (draft.agent.path = v), [
+      [dimSeg("For agent runs, the worktree setup and the test command. Say, the Node version it needs:")],
+      [dimSeg("/opt/homebrew/opt/node@24/bin. Separate with commas.")],
     ]),
     textField(m, "Commit template", () => draft.agent.commitTemplate, (v) => (draft.agent.commitTemplate = v), {
       note: [[dimSeg("{key} is the card's code, {subject} the commit subject.")]],

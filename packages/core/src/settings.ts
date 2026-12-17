@@ -99,6 +99,9 @@ export const settingsSchema = z.strictObject({
       testCommand: z.string().default(""),
       // Extra Bash permission rules for agent runs, e.g. "Bash(just lint *)".
       allowBash: z.array(z.string()).default([]),
+      // Folders put before the daemon's PATH for agent runs, the worktree setup and the test command, e.g. the Node
+      // version the project needs: "/opt/homebrew/opt/node@22/bin".
+      path: z.array(z.string().regex(/^(\/|~\/)[^:\n]*$/, "A folder on PATH starts with / or ~/ and has no colon")).default([]),
       commitTemplate: z.string().default(":sparkles: [{key}] {subject}"),
     })
     .prefault({}),

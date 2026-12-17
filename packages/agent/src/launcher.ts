@@ -12,6 +12,8 @@ export interface AgentSpec {
   session: string;
   prompt: string;
   systemPrompt: string;
+  // Folders put before the daemon's PATH.
+  path?: string[];
   claude: Omit<ClaudeRun, "claude" | "systemPromptFile" | "settingsFile"> & { settings?: unknown };
 }
 
@@ -39,7 +41,7 @@ export class TmuxLauncher implements Launcher {
     }
     const { settings: _, ...rest } = spec.claude;
     const argv = claudeArgs({ ...rest, claude: this.o.claude, systemPromptFile: join(spec.dir, "system.md"), settingsFile });
-    const script = writeRunScript({ dir: spec.dir, cwd: spec.cwd, argv, bun: this.o.bun, path: this.o.path, title: spec.title });
+    const script = writeRunScript({ dir: spec.dir, cwd: spec.cwd, argv, bun: this.o.bun, path: [...(spec.path ?? []), this.o.path].join(":"), title: spec.title });
     const r = newSession(this.o.tmux, spec.session, spec.dir, ["sh", script]);
     if (!r.ok) throw new Error(`tmux couldn't start the run: ${r.error}`);
     return { tmuxSession: spec.session };

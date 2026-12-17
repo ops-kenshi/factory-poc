@@ -310,7 +310,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "leased") return [];
       const error = typeof e.payload.error === "string" ? e.payload.error : "the run failed";
-      if (job.attempts < job.maxAttempts) {
+      if (job.attempts < job.maxAttempts && e.payload.final !== true) {
         const delay = RETRY_DELAYS_MS[Math.min(job.attempts, RETRY_DELAYS_MS.length) - 1]!;
         return [
           {

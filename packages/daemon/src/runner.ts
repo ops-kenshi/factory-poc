@@ -15,7 +15,11 @@ export const LEASE_MS = 60_000;
 export const KEEP_SESSION_MS = 10 * 60_000;
 const HEARTBEAT_MS = 15_000;
 
-export type Verdict = { ok: true; events?: NewEvent[]; summary?: Record<string, unknown> } | { ok: false; error: string };
+export type Verdict =
+  | { ok: true; events?: NewEvent[]; summary?: Record<string, unknown> }
+  // `final`: trying again as things are would end the same, so a person is asked at once. `refused`: the commands it
+  // wasn't allowed to run.
+  | { ok: false; error: string; final?: boolean; refused?: string[] };
 
 // Agent jobs run `claude -p` in tmux and are finished from what the run left; shell jobs run in the daemon.
 export type JobHandler =
@@ -68,7 +72,7 @@ export function createRunner(o: {
       if (verdict.ok) {
         for (const e of verdict.events ?? []) log.append({ projectId: job.projectId, workId: job.workId, jobId: job.id, runId: run.id, ...e });
         emitRun(job, run, "run.succeeded", { costUsd: f.result?.costUsd ?? null, ...verdict.summary });
-      } else emitRun(job, run, "run.failed", { error: verdict.error, lost: !!f.lost });
+      } else emitRun(job, run, "run.failed", { error: verdict.error, lost: !!f.lost, ...(verdict.final ? { final: true } : {}), ...(verdict.refused?.length ? { refused: verdict.refused } : {}) });
     });
   };
 

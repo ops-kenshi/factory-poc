@@ -10,7 +10,7 @@ import {
   addWorktree,
   baseBranch,
   baseRef,
-  changedSince,
+  committedSince,
   commitAll,
   createPr,
   diffStat,
@@ -24,9 +24,10 @@ import {
   WorktreeError,
   worktreesDir,
 } from "@factory/git";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { cardMarkdown, wrapCard } from "./card-text.ts";
+import { toolDirs, toolEnv } from "./commands.ts";
 import { giveKnowledge, noteCalls } from "./knowledge.ts";
 import type { JobHandler, Verdict } from "./runner.ts";
 
@@ -94,19 +95,17 @@ function checkout(ctx: Ctx, w: Work) {
   return { cwd: w.worktreePath, base, copied };
 }
 
-// Permission rules for edit stages. docs/BASIC.md: under the forced sandbox they aren't enforced, so the daemon
-// checks results itself; they still say what's meant.
+// Permission rules for edit stages. Whether Claude Code enforces them depends on its version and the machine's managed
+// settings (docs/BASIC.md), so the daemon checks results itself too.
 // `scripts`: the rules for the scripts it was given.
+const ALWAYS = ["git status", "git diff", "git log", "git show"];
 const agentSettings = (s: Settings, scripts: string[]) => {
   const test = s.agent.testCommand.trim();
   return {
     permissions: {
       allow: [
         ...(test ? [`Bash(${test})`, `Bash(${test} *)`] : []),
-        "Bash(git status *)",
-        "Bash(git diff *)",
-        "Bash(git log *)",
-        "Bash(git show *)",
+        ...ALWAYS.map((c) => `Bash(${c} *)`),
         ...s.agent.allowBash,
         ...scripts,
       ],
@@ -115,6 +114,19 @@ const agentSettings = (s: Settings, scripts: string[]) => {
     attribution: { commit: "", pr: "" },
   };
 }
+
+// What the prompt says about commands, so a missing one shows up in the plan, or is reported at once.
+const commandsNote = (s: Settings, stage: "planning" | "development" | "testing"): string[] => [
+  "",
+  "## Commands",
+  "",
+  stage === "planning"
+    ? "Development and Testing run with nobody there to approve a command. Besides reading and editing files, they can count on these:"
+    : "Nobody is there to approve a command. Besides reading and editing files, you can count on these:",
+  ...[s.agent.testCommand.trim(), ...ALWAYS].filter(Boolean).map((c) => `- \`${c}\``),
+  ...s.agent.allowBash.map((r) => `- rule: \`${r}\``),
+  ...(s.agent.path.length ? ["", `First on PATH: ${s.agent.path.join(", ")}`] : []),
+];
 
 function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prompt: string, cwd: string, settings: Settings, w: Work, projectName: string): AgentSpec {
   const notes = notesDir(ctx, w);
@@ -128,6 +140,7 @@ function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prom
     session: sessionName(`fc-${projectName}-wo-${w.number}-${stage}-${run.id.slice(-6)}`),
     prompt,
     systemPrompt: known.systemPrompt,
+    path: toolDirs(settings.agent.path),
     claude: {
       sessionId: crypto.randomUUID(),
       model: model.model,
@@ -147,6 +160,15 @@ const agentFailed = (r: { exitCode: number; result: { isError: boolean; text: st
   if (r.exitCode !== 0) return { ok: false, error: `claude exited with ${r.exitCode}${r.stderr ? `: ${r.stderr}` : ""}` };
   if (r.result?.isError) return { ok: false, error: r.result.text || "Claude reported an error" };
   return null;
+};
+
+// How a Development summary starts when it couldn't do the work (prompts/development.md).
+const BLOCKED = /^#*\s*BLOCKED:[ \t]*/;
+
+// A few commands on one line.
+const short = (commands: string[]) => {
+  const first = commands.slice(0, 3).map((c) => `\`${c.replace(/\s+/g, " ").slice(0, 60)}\``);
+  return `${first.join(", ")}${commands.length > 3 ? ` and ${commands.length - 3} more` : ""}`;
 };
 
 const readNote = (path: string) => (existsSync(path) ? readFileSync(path, "utf8").trim() : "");
@@ -263,18 +285,19 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         const name = `factory-wo-${work.number}-${slug(work.title)}`;
         const branch = `factory/wo-${work.number}-${slug(work.title)}`;
         const path = join(worktreesDir(root, settings.worktree.dir), name);
+        const env = toolEnv(toolDirs(settings.agent.path));
         const began = performance.now();
         let copied: string[] = [];
         if (existsSync(path) && (await git(path, "rev-parse", "--abbrev-ref", "HEAD")).out === branch) {
           // A retry: the worktree is there already; run the setup again.
           if (settings.worktree.setup.trim()) {
-            const s = await shell(settings.worktree.setup, path, hookEnv(root, path, branch));
+            const s = await shell(settings.worktree.setup, path, { ...hookEnv(root, path, branch), ...env });
             if (!s.ok) return { ok: false, error: `The setup command failed (exit ${s.code}):\n${tail(s.out, 20)}` };
           }
           copied = JSON.parse(latest(ctx, work, "worktree")?.content ?? "[]");
         } else {
           try {
-            const r = await addWorktree(root, { ...settings.worktree, branch, base: ref, name });
+            const r = await addWorktree(root, { ...settings.worktree, env, branch, base: ref, name });
             copied = r.copied;
           } catch (err) {
             const steps = err instanceof WorktreeError ? err.steps : [];
@@ -307,7 +330,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         if (!branch) return { ok: false, error: "The work has no branch" };
         const human = settings.statuses["ready for human"];
         if (!human) return { ok: false, error: "No status is set for “ready for human” (settings)" };
-        if (!(await changedSince(cwd, base))) return { ok: false, error: "The branch has no changes to deliver" };
+        if (!(await committedSince(cwd, base))) return { ok: false, error: "The branch has no changes to deliver" };
         const baseName = settings.git.baseBranch || (await baseBranch(project.repoPath));
         if (!baseName) return { ok: false, error: "The base branch is unknown: set it in settings" };
 
@@ -353,6 +376,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
           "## Cards",
           "",
           cardsText(ctx, work),
+          ...commandsNote(settings, "planning"),
           ...retryNote(job, run),
           "",
         ].join("\n");
@@ -376,6 +400,8 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         mkdirSync(run.dir, { recursive: true, mode: 0o700 });
         writeFileSync(join(run.dir, "head.txt"), await headSha(cwd));
         const summaryFile = join(notesDir(ctx, work), FILES.development);
+        // The last attempt's, which may say it was blocked.
+        rmSync(summaryFile, { force: true });
         const prompt = [
           `# Implement WO-${work.number}: ${work.title}`,
           "",
@@ -388,6 +414,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
           "## Cards",
           "",
           cardsText(ctx, work),
+          ...commandsNote(settings, "development"),
           ...retryNote(job, run),
           "",
         ].join("\n");
@@ -401,8 +428,15 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         const { cwd, base, copied } = checkout(ctx, work);
         const undone = await undoCommitsSince(cwd, readFileSync(join(run.dir, "head.txt"), "utf8").trim());
         const summary = readNote(join(notesDir(ctx, work), FILES.development));
+        const refused = r.result?.refused ?? [];
+        // It said it can't go on. What it changed so far stays in the worktree, uncommitted, for the next attempt.
+        const blocked = summary.match(BLOCKED);
+        if (blocked) return { ok: false, error: `Blocked: ${summary.slice(blocked[0].length).trim() || "it didn't say why"}`, final: true, refused };
         const sha = await commitAll(cwd, commitMessage(settings.agent.commitTemplate, cardKey(ctx, work), subjectOf(summary, work.title)), copied);
-        if (!(await changedSince(cwd, base))) return { ok: false, error: "Development changed nothing" };
+        if (!(await committedSince(cwd, base))) {
+          if (!refused.length) return { ok: false, error: "Development changed nothing" };
+          return { ok: false, error: [`It changed nothing, and wasn't allowed to run ${short(refused)}`, r.result?.text ?? ""].join("\n").trim(), final: true, refused };
+        }
         ctx.db.tx(() => {
           if (summary) ctx.db.works.addArtifact({ workId: work.id, kind: "dev_summary", content: summary, runId: run.id });
           if (sha) ctx.db.works.addArtifact({ workId: work.id, kind: "commit", ref: sha, content: "development", runId: run.id });
@@ -434,6 +468,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
           "```",
           (await diffStat(cwd, base)) || "(none)",
           "```",
+          ...commandsNote(settings, "testing"),
           ...retryNote(job, run),
           "",
         ].join("\n");
@@ -447,7 +482,7 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         const { cwd, copied } = checkout(ctx, work);
         await undoCommitsSince(cwd, readFileSync(join(run.dir, "head.txt"), "utf8").trim());
         // The gate: the project's test command, run by the daemon.
-        const gate = await shell(settings.agent.testCommand, cwd, hookEnv(project.repoPath, cwd, work.branch ?? ""));
+        const gate = await shell(settings.agent.testCommand, cwd, { ...hookEnv(project.repoPath, cwd, work.branch ?? ""), ...toolEnv(toolDirs(settings.agent.path)) });
         const log = tail(gate.out, LOG_KEEP);
         const report = readNote(join(notesDir(ctx, work), FILES.testing));
         const template = settings.agent.commitTemplate.replace(":sparkles:", ":white_check_mark:");

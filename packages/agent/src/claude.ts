@@ -51,6 +51,8 @@ export interface RunResult {
   tokens: Record<string, number> | null;
   sessionId: string | null;
   durationMs: number | null;
+  // Bash commands Claude Code refused because they needed an approval.
+  refused: string[];
 }
 
 const num = (x: unknown) => (typeof x === "number" ? x : undefined);
@@ -85,6 +87,11 @@ export function readResult(dir: string): RunResult | null {
       tokens: Object.keys(tokens).length ? tokens : null,
       sessionId: typeof j.session_id === "string" ? j.session_id : null,
       durationMs: num(j.duration_ms) ?? null,
+      refused: [
+        ...new Set<string>(
+          (Array.isArray(j.permission_denials) ? j.permission_denials : []).flatMap((d: any) => (d?.tool_name === "Bash" && typeof d.tool_input?.command === "string" ? [d.tool_input.command as string] : [])),
+        ),
+      ],
     };
   }
   return null;

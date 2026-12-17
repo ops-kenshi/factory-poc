@@ -4,6 +4,7 @@
 //   POST  /projects/:id/regroup     work creation again, including cards already ignored or waiting on a human
 //   GET   /projects/:id/jobs        recent jobs, each with its runs (and what each run's end reported, as `summary`)
 //   POST  /jobs/:id/retry           a failed job, with a fresh budget
+//   GET   /jobs/:id/refused         the commands its last run wasn't allowed to run, as rules you can add
 //   GET   /works/:id                the work, its jobs with their runs, and its artifacts (without content)
 //   POST  /works/:id/go             start a pending work: cards to "ai working", worktree, Planning → Delivery
 //   POST  /works/:id/cancel         stop its runs; the cards stay as they are
@@ -15,6 +16,7 @@ import { type ArtifactKind, KNOWLEDGE_JOB_TYPES, type Run, type RunPrompt } from
 import type { Db } from "@factory/db";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { allowChoices } from "./commands.ts";
 import type { EventLog } from "./event-log.ts";
 import { HttpError, json, type RouteFn } from "./server.ts";
 
@@ -128,6 +130,14 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
       return { ...r, summary };
     };
     return json(db.jobs.recent(project(params.id!).id, limit).map((j) => ({ ...j, runs: db.jobs.runs(j.id).map(withEnd) })));
+  });
+
+  route("GET", "/jobs/:id/refused", ({ params }) => {
+    const job = db.jobs.get(params.id!);
+    if (!job) throw new HttpError(404, "No such job");
+    const last = db.jobs.runs(job.id).sort((a, b) => b.startedAt - a.startedAt)[0];
+    const refused = last ? db.events.runEnd(last.id)?.payload.refused : null;
+    return json(allowChoices(Array.isArray(refused) ? refused.map(String) : [], db.settings.get(job.projectId).agent.allowBash));
   });
 
   route("POST", "/jobs/:id/retry", ({ params }) => {

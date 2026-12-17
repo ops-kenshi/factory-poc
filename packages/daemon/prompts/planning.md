@@ -19,6 +19,10 @@ Numbered steps a developer can follow in order.
 ## Test plan
 The tests to add or change, and how to run them with the project's test command.
 
+## Prerequisites
+What a person has to do first: commands the steps need that the prompt doesn't list as allowed (package installs, for
+one), and tools or versions that may not be on the machine. Name each exactly. "None" if there is nothing.
+
 ## Open questions
 Anything unclear in the cards, with the assumption you will make. "None" if there is nothing.
 

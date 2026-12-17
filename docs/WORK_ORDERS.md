@@ -108,13 +108,15 @@ Every job runs on a daemon; the server runs no AI. Context Diff and Supersede ar
 | Stage | `review` | assessment passed | a work | Agentic review (an optional stage) |
 | Stage | `delivery` | previous stage passed | a work | Opens or updates the PR and watches CI |
 | Maintenance | `rebase` | push to base branch | a work | The base branch moved: resolves conflicts and migration collisions. The deterministic shell tries first. |
+| Knowledge | `learn` | work delivered · work stuck | a work | Writes down what will help later works, if anything (`KNOWLEDGE.md`). Never changes the work |
+| Knowledge | `prune` | daily timer, when a scope is due · by hand | none | Archives, merges and rewords knowledge that no longer helps |
 | Optional | `investigate` | log alert webhook | none | Turns logs or an incident into findings; may propose a work |
 | Optional | `deps-update` | cron, weekly | none | Dependency and security bumps |
 | Optional | `docs-upkeep` | PR merged webhook | none | Keeps docs in step after a work is done |
 | Optional | `ci-triage` | CI failed on base branch | none | Turns flaky tests or a red main branch into findings |
 | Optional | `release-notes` | deployment webhook | none | Writes notes from the works merged in each deploy |
 
-All optional job types are configured per project and are off by default. How triggers work (Event Log, Dispatcher, Scheduler) is in `TRIGGERS.md`.
+All optional job types are configured per project and are off by default. The knowledge jobs are on by default, and go after every other job. How triggers work (Event Log, Dispatcher, Scheduler) is in `TRIGGERS.md`.
 
 ## States
 

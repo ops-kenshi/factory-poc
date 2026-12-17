@@ -49,7 +49,7 @@ The quiet cursor is the foreground at **14%** on a focused list and **6%** on an
 
 ## Sidebar
 
-The TUI's screens, in order: Factory, Snapshots, Logs, Status, Keyboard. `ctrl+s` opens it, `j/k` switch (`tui-kit` `sidebar.ts`, `tui` `shell.ts`).
+The TUI's screens, in order: Factory, Snapshots, Knowledge, Logs, Status, Keyboard. `ctrl+s` opens it, `j/k` switch (`tui-kit` `sidebar.ts`, `tui` `shell.ts`).
 
 ```
  F  ╭ [1]─Project ────        ╭─────────────╮ ─────
@@ -83,7 +83,7 @@ The TUI's screens, in order: Factory, Snapshots, Logs, Status, Keyboard. `ctrl+s
 ╰───────────────────────────────────────────────────╯
 ```
 
-- **What's in it:** the current project's cards, works, jobs and snapshots, the projects, the screens, and the commands (sync, regroup, new snapshot, settings, add a project, quit, and go / attach / retry / cancel for the works those keys act on).
+- **What's in it:** the current project's cards, works, jobs, snapshots and knowledge, the projects, the screens, and the commands (sync, regroup, new snapshot, settings, add a project, quit, and go / attach / retry / cancel for the works those keys act on).
 - **Filters** are a row under the search box, between two lines joined to the border. The active one is bold black on the border's green, and half blocks (`▄` above, `▀` below) take it up to both lines, so it's one piece with the border.
 - **Keys:** the search box always has them. `ctrl+n/p` (or `↓`/`↑`) move in the results, `←`/`→` (or `shift+tab` / `tab`) switch the filter, `ctrl+d/u` scroll the box below, `enter` opens or runs, `ctrl+o` opens the card or the work's PR in the browser, `ctrl+w` deletes a word, `esc` closes.
 - **Matching** is fuzzy on titles, as fzf's (`fuzzy.ts`): letters in order, with runs and word starts scoring higher. Descriptions and summaries match whole pieces only, after every title. Matches are bold black on yellow.
@@ -289,6 +289,26 @@ What factory changed on ClickUp for a project, like `git log --decorate`:
 - **Keys:** `t` tags the row under the cursor, `r` restores the snapshot on or below it, `d` deletes a tag, `enter`/`l` the detail, `1` the project (`enter` switches).
 - **Restore** goes through popups: the final diff (`N footprints → M requests`, one line per request, `?` and amber for a change someone made since), then an amber question for each of those with **Keep theirs** as the default, then a last confirm (default **Not now**), then what happened: restored, kept, already as it was, failed (red).
 
+## Knowledge screen
+
+Laid out like the Snapshot screen, with three panels at the left (`tui` `knowledge-screen.ts`):
+
+```
+╭ [1]─Project ───────────────────────────────────────╮╭ [0]─Entry ──────────────────╮
+│ demo-shop  ~/dev/demo-shop                         ││ Seed the db before e2e      │
+╰────────────────────────────────────────────────────╯│                             │
+╭ [2]─Knowledge ── Project·Global·To review 1·Limits ╮│ Kind      context · project │
+│ 2d   Seed the db before e2e                      • ││ Used      given to 14 runs  │
+╰────────────────────────────────────────────────────╯│                             │
+╭ [3]─History · demo-shop ───────────────────────────╮│ Run `just seed` first.      │
+│ 2d   learn added Seed the db before e2e          • ││                             │
+╰────────────────────────────────────────────────────╯╰─────────────────────────────╯
+```
+
+- **Marks:** green `•` in use, dim `•` a preset, dim `–` archived or turned down, amber `?` waiting for you.
+- **The history** is of the tab's scope: the project's, or the global one on Global and Limits.
+- **Approving** needs the proposal's end to have been on screen, then an amber question with **Not now** as the default.
+
 ## Where things stand
 
 The kit is `packages/tui-kit`:
@@ -321,6 +341,8 @@ The kit is `packages/tui-kit`:
 | Search (`/` filter, highlighted matches) | -- | `/` filters pick lists; no highlight yet | `/` filters pick lists; no highlight yet |
 
 The main screen's work detail has Overview (with the stage strip), Log (the newest run's output, refreshed every 2 s) and Plan tabs; `g`, `x` and `r` confirm in amber popups, and `a` suspends the screen for `tmux attach`.
+
+The Knowledge screen follows the palette, borders, tabs, thumb, bar, list and key rules. It has no `/` filter; `ctrl+p` finds entries.
 
 The Logs, Status and Keyboard screens follow the palette, borders, bar, list and key rules; they have no detail panel or tabs. Only Keyboard has a `/` filter.
 

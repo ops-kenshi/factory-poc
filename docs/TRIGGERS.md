@@ -49,6 +49,9 @@ Scheduler ── time events ─────────┘
 | Deployment finished | If enabled, queue `release-notes` |
 | CI failed on the base branch | If enabled, queue `ci-triage` |
 | Log alert | If enabled, queue `investigate` |
+| Work delivered, or `waiting` | If enabled, queue `learn`, once for each of the two |
+| `learn` or `prune` answered (`knowledge.proposed`) | Check it again, then apply it; scripts and settings wait for approval |
+| Daily `prune-check` timer, or a prune asked for | Queue `prune` for each scope that's due (`KNOWLEDGE.md`), and set the timer again |
 | Cron tick `deps-update` | If enabled for the project, queue `deps-update` |
 
 Every action the Dispatcher takes is itself written as an event, so a work's timeline shows why each job started.
@@ -78,6 +81,7 @@ Every action the Dispatcher takes is itself written as an event, so a work's tim
 |---|---|---|
 | debounce | a card or Slack event arrives | after the quiet window → `work-creation` |
 | retry backoff | a run fails under budget | after the backoff → job queued again |
+| `prune-check` | the daemon starts, and each time it fires | a day later → `prune` for the scopes that are due. Missed while off: at the next start |
 
 ## Open questions
 

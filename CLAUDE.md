@@ -1,6 +1,6 @@
 # factory
 
-A local software factory: a daemon syncs ClickUp cards, groups them into works, and runs Claude through Planning → Development → Testing → Delivery; a TUI attaches to it. Design docs are in `docs/` (OVERVIEW, WORK_ORDERS, TRIGGERS); the v0 plan is `~/.claude/plans/i-want-you-to-linked-castle.md`.
+A local software factory: a daemon syncs ClickUp cards, groups them into works, and runs Claude through Planning → Development → Testing → Delivery; a TUI attaches to it. Design docs are in `docs/` (OVERVIEW, WORK_ORDERS, TRIGGERS, KNOWLEDGE); the v0 plan is `~/.claude/plans/i-want-you-to-linked-castle.md`.
 
 ## Layout
 

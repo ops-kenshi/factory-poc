@@ -23,6 +23,8 @@ Results of the M0 spikes from the v0 plan, run on 2026-12-10 with Claude Code 2.
 
 With `--tools ""` and `--json-schema '<schema>'`, the model called a `StructuredOutput` tool. The final `result` event carries the parsed object in **`structured_output`**, and `result` holds the same JSON as text. Work creation reads `structured_output`, then validates it with zod for the checks a schema can't express.
 
+With `--tools Read` (one Haiku run) it also returned `structured_output`, after reading a file in its working folder. A read outside that folder was denied and listed in `permission_denials`. The learn step relies on both.
+
 ## (d) `--setting-sources project,local`: Open
 
 The test was meant to show that your user allow rule `Bash(git rev-list *)` is dropped. Under the forced sandbox every command runs anyway, so these runs couldn't show it. The flag stays in the run script; it is documented to load only the listed sources.

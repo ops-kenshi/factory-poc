@@ -28,7 +28,7 @@ Every change factory makes on ClickUp is recorded as a **footprint**, so a test 
 
 ## Sidebar
 
-The TUI has five screens: Factory (the main screen), Snapshots, Logs, Status and Keyboard. The sidebar shows their icons. `ctrl+s` opens it over the screen with their names, `j`/`k` switch, and `ctrl+s`, `enter` or `esc` close it. The screenshots below are from before the sidebar.
+The TUI has six screens: Factory (the main screen), Snapshots, Knowledge, Logs, Status and Keyboard. The sidebar shows their icons. `ctrl+s` opens it over the screen with their names, `j`/`k` switch, and `ctrl+s`, `enter` or `esc` close it. The screenshots below are from before the sidebar.
 
 - **Logs** follows the daemon's log, as `<alias> logs -f` does. `j`/`k`, `gg` and `G` scroll.
 - **Status** shows whether the daemon is running and each project's last sync, as `<alias> status` does.
@@ -40,7 +40,7 @@ The TUI has five screens: Factory (the main screen), Snapshots, Logs, Status and
 
 ## Search
 
-`ctrl+p` opens a command palette over any screen. It finds the project's cards (by title or description), works, jobs and snapshots, and switches projects and screens. It also runs commands such as Sync now, or Go on a work. `ctrl+n`/`ctrl+p` move in the results, `←`/`→` switch the filter, `ctrl+d`/`ctrl+u` scroll the description, and `ctrl+o` opens a card or PR in the browser.
+`ctrl+p` opens a command palette over any screen. It finds the project's cards (by title or description), works, jobs, snapshots and knowledge, and switches projects and screens. It also runs commands such as Sync now, or Go on a work. `ctrl+n`/`ctrl+p` move in the results, `←`/`→` switch the filter, `ctrl+d`/`ctrl+u` scroll the description, and `ctrl+o` opens a card or PR in the browser.
 
 ## Main screen
 
@@ -116,6 +116,18 @@ For each such card, you're asked whether to overwrite it or keep their change (t
 ![A conflict during a restore](screenshots/snapshots-conflict.png)
 
 A restore changes ClickUp only. Works, branches, PRs and worktrees stay as they are.
+
+## Knowledge
+
+What factory has learned, for this project and for all of them. How it works is in [KNOWLEDGE.md](KNOWLEDGE.md).
+
+- **Tabs** (`[` and `]`): **Project**, **Global** (with the presets), **To review** (scripts and settings waiting for you) and **Limits** (what factory can't do, most reported first).
+- **To review:** `A` approves and `x` turns down. A long one has to be read to its end first.
+- **Entries:** `n` adds one and `e` edits it, both in `$EDITOR`. `x` archives, `u` brings back, `t` pins.
+- **History** (`3`): every change, with who made it and why. `r` goes back to the row you're on, after showing what that changes.
+- `P` prunes now.
+
+Learning and pruning are turned on or off under **Knowledge** in the settings.
 
 ## Not in this build yet
 

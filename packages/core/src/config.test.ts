@@ -20,6 +20,14 @@ test("writeConfigFile creates the config dir and merges keys", () => {
   expect(statSync(env.FACTORY_CONFIG_DIR).mode & 0o777).toBe(0o700);
 });
 
+test("the TUI's keys are saved beside the rest", () => {
+  const env = tempEnv();
+  writeConfigFile({ port: 9000 }, env);
+  writeConfigFile({ keys: { "factory.sync": ["S"] } }, env);
+  expect(readConfigFile(env)).toEqual({ port: 9000, keys: { "factory.sync": ["S"] } });
+  expect(loadConfig(env).port).toBe(9000);
+});
+
 test("loadConfig defaults, reads config.json, and lets FACTORY_* override", () => {
   const env = tempEnv();
   expect(loadConfig(env)).toMatchObject({ home: env.FACTORY_HOME, alias: DEFAULT_ALIAS, repo: null, port: DEFAULT_PORT, tokenSource: "cards-keychain" });

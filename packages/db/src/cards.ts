@@ -138,6 +138,18 @@ export function cardsRepo(sqlite: Database) {
       return r ? JSON.parse(r.raw_json) : null;
     },
 
+    // The cards' descriptions by card id, for search: plain text, cut to `max` characters. Cards without one, and gone
+    // ones, are left out.
+    descriptions(projectId: string, max = 4_000): Record<string, string> {
+      const rows = sqlite
+        .query<{ id: string; text: string | null }, [number, string]>(
+          `SELECT id, substr(trim(COALESCE(NULLIF(json_extract(raw_json, '$.text_content'), ''), json_extract(raw_json, '$.description'), '')), 1, ?) AS text
+             FROM cards WHERE project_id = ? AND gone_at IS NULL`,
+        )
+        .all(max, projectId);
+      return Object.fromEntries(rows.flatMap((r) => (r.text ? [[r.id, r.text]] : [])));
+    },
+
     // Cards work creation should look at: in one of `statuses`, not gone, in no live work, and not triaged as they
     // are now. `includeTriaged`: also cards already ignored or waiting on a human (a requested regroup).
     candidates(projectId: string, statuses: string[], o: { includeTriaged?: boolean } = {}): Card[] {

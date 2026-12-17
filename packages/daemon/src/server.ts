@@ -133,6 +133,9 @@ export function createApi(o: ApiOptions): Handler {
     json(db.cards.list(project(params.id!).id, { status: url.searchParams.get("status") ?? undefined })),
   );
 
+  // For the TUI's search. Apart from /cards, which is read on every change.
+  route("GET", "/projects/:id/cards/descriptions", ({ params }) => json(db.cards.descriptions(project(params.id!).id)));
+
   route("GET", "/projects/:id/sync", ({ params }) => json(db.sync.get(project(params.id!).id, SOURCE)));
 
   route("POST", "/projects/:id/sync", async ({ params }) => {

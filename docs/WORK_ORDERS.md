@@ -37,6 +37,7 @@ cards change ──▶ Work Creation job ──▶ proposal ──▶ WO-42 rev 
      - `needs-human`
    - **Applying proposals:** proposals either land in the inbox for approval or are applied automatically, depending on a project setting. The default is the inbox.
 3. **Stages run.** The work follows its project's pipeline. Each stage creates jobs, and daemons lease and run them.
+   - **Stuck:** a work that waits can be **retried** (the failed stage again) or **planned again**: its stages go back to pending and run as a new round of jobs in the same worktree, and Planning is told what went wrong. It stays the same revision, as its cards didn't change.
 4. **Delivered.** All stages have passed and the PR is open. The work waits for a human to merge.
 5. **Done.** The Git Watcher sees the merge and closes the work.
 

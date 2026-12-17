@@ -13,8 +13,32 @@ What the current build does, with a screenshot of each screen. For how screens s
 | `<alias> status` | Says whether the daemon is running, and each project's last sync |
 | `<alias> logs [-f]` | Shows the daemon's log |
 | `<alias> snapshot` | Opens the TUI on its Snapshots screen: lists what factory changed on ClickUp; tag snapshots and restore them |
+| `<alias> cmd …` | Reads and changes the running factory ([below](#controlling-factory-from-the-command-line)) |
 | `just preflight` | Checks the machine (`gh`, `tmux`, `claude`) and stores the ClickUp token in the keychain |
 | `just set-alias <name>` | Renames the command |
+
+### Controlling factory from the command line
+
+`<alias> cmd <thing> <action> …` does from a terminal, or from a Claude session you're talking to, what the TUI does. Changes apply at once and nothing is asked. `<alias> cmd` lists every command.
+
+```sh
+sf cmd work list                              # each work, its stage and what it waits for
+sf cmd work show WO-1                         # why it's stuck, and the commands it was refused
+sf cmd work run all                           # start every pending work, retry every waiting one
+sf cmd work replan WO-1 --note "Use the Dockerfile"
+sf cmd settings add agent.allowBash "Bash(just lint *)" --why "Development needs it"
+sf cmd settings history
+sf cmd knowledge add --title "…" --body -     # the body from stdin
+sf cmd daemon reload                          # load factory's edited code
+```
+
+- **Options:** `--json` prints the data. `-p <name>` picks the project when there's more than one and you aren't in its repo. An id can be just its end, as the lists show it.
+- **Exit codes:** 0 done, 1 failed, 2 wrong arguments, 3 the daemon can't be reached.
+- **`work run all`** spends money and ends in PRs. `--dry-run` only lists what it would do.
+- **`snapshot restore`** changes ClickUp cards, so it only shows its plan without `--yes`.
+- **`daemon reload`** typechecks and tests the checkout, waits for the daemon's own jobs, copies the db to `~/.factory/backups` (the last 5 are kept) and restarts. If a check fails, the running daemon isn't touched. Claude's runs carry on through it.
+- **Runs can't use it.** A run reads cards, which other people write, so its settings deny these commands and the daemon's secret.
+- **In a sandbox** that blocks `127.0.0.1`, it exits 3 and says so.
 
 ## The flow
 
@@ -62,6 +86,8 @@ An active work shows its stage strip (Planning → Development → Testing → D
 The **Plan** tab shows the plan Planning wrote. The **Log** tab follows the running stage's output.
 
 ![A work's plan](screenshots/main-work-plan.png)
+
+A waiting work can be retried (`r`: the failed stage again, with the same plan) or planned again (`P`: every stage, with a new plan). For a new plan, Claude gets the old one, why it got stuck, and a note from you.
 
 ### Cards
 

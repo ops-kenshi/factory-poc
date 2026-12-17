@@ -44,6 +44,7 @@ Scheduler ── time events ─────────┘
 | Stage job succeeded | Queue the next stage in the pipeline (skipping disabled optional stages) |
 | Run failed | Under the retry budget: start a **retry timer**, then queue again. Over it: work → `waiting` (needs a human), notify |
 | Run failed, and a retry would end the same (`final`: Development was blocked) | No retry: work → `waiting` with the reason |
+| A waiting work is planned again (`work.replan_requested`) | Cancel its unfinished stage jobs, stages → pending, work → `active`, queue `planning` with the last error and your note |
 | Lease expired | Job goes back to `queued` |
 | Push to a base branch | For each open work PR on it that no longer merges cleanly: queue `rebase` |
 | PR merged | Work → `done`; if enabled, queue `docs-upkeep` |

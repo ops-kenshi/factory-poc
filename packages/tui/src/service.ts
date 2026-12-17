@@ -22,8 +22,9 @@ const alive = (pid: number) => {
   try {
     process.kill(pid, 0);
     return true;
-  } catch {
-    return false;
+  } catch (err) {
+    // EPERM: it's there, but this process may not signal it (a sandbox).
+    return (err as { code?: string }).code === "EPERM";
   }
 };
 
@@ -34,7 +35,15 @@ const pidOf = (config: MachineConfig): number | null => {
   return pid && alive(pid) ? pid : null;
 };
 
-const ago = (ms: number) => {
+/** Why nothing answers on the daemon's port. */
+export function unreachable(config: MachineConfig): string {
+  const pid = pidOf(config);
+  return pid
+    ? `can't reach the daemon (pid ${pid}) on port ${config.port}: if this runs in a sandbox, it may block the connection`
+    : `not running · \`${config.alias} start\` starts it`;
+}
+
+export const ago = (ms: number) => {
   const s = Math.max(0, Math.round((Date.now() - ms) / 1000));
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : s < 86400 ? `${Math.floor(s / 3600)}h ago` : `${Math.floor(s / 86400)}d ago`;
 };
@@ -75,7 +84,7 @@ export async function start(config: MachineConfig): Promise<number> {
   if (existsSync(paths.pid) && !pidOf(config)) rmSync(paths.pid, { force: true });
   const stray = pidOf(config);
   if (stray) {
-    bad("daemon", `pid ${stray} holds ${paths.pid} but doesn't answer on port ${config.port}`);
+    bad("daemon", unreachable(config));
     console.log(DIM(`    → \`${config.alias} stop\`, or kill ${stray}`));
     return 1;
   }
@@ -128,7 +137,12 @@ export async function stop(config: MachineConfig): Promise<number> {
   try {
     await client.post("/daemon/stop");
   } catch {
-    process.kill(pid, "SIGTERM");
+    try {
+      process.kill(pid, "SIGTERM");
+    } catch {
+      bad("daemon", unreachable(config));
+      return 3;
+    }
   }
   for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(100);
   if (alive(pid)) {
@@ -143,8 +157,8 @@ export async function status(config: MachineConfig): Promise<number> {
   const client = daemonClient(config);
   const health = await client.health();
   if (!health) {
-    bad("daemon", `not running · \`${config.alias} start\` starts it`);
-    return 1;
+    bad("daemon", unreachable(config));
+    return pidOf(config) ? 3 : 1;
   }
   ok("daemon", `running · pid ${health.pid} · ${client.url} · up ${ago(health.startedAt).replace(" ago", "")}`);
   if (isStale(health)) staleNote(config);

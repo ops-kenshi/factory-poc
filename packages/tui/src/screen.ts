@@ -16,6 +16,7 @@ import {
   type CardComment,
   type CommentLine,
   type FactoryEvent,
+  type AllowChoice,
   type Job,
   type Project,
   AGENT_JOB_TYPES,
@@ -1024,10 +1025,40 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     void loadJobLog();
   };
 
+  // A run that wasn't allowed to run some commands stops the same way again: asks which to allow from now on. False: you
+  // backed out, so nothing is retried.
+  const allowRefused = async (jobId: string, projectId: string): Promise<boolean> => {
+    const choices = await client.get<AllowChoice[]>(`/jobs/${jobId}/refused`);
+    if (!choices.length) return true;
+    const picked = await modals.pickMany("Allow these commands?", choices.map((c) => ({ label: c.label, value: c })), {
+      note: [[{ text: "The last run wasn't allowed to run these. Choose what agents may run in this project" }], [{ text: "from now on, or none to retry as it is." }]],
+    });
+    if (!picked) return false;
+    if (!picked.length) return true;
+    const rules = picked.flatMap((c) => c.rules);
+    const sure = await modals.confirm(
+      "Allow, and retry?",
+      [
+        ...rules.map((r): Seg[] => [{ text: plain(r), bold: true }]),
+        [],
+        [{ text: "Added to this project's Extra Bash rules, for Development and Testing.", fg: theme.waiting }],
+        [{ text: "Package installs can run the packages' own scripts.", fg: theme.waiting }],
+      ],
+      "Allow and retry",
+      "Not now",
+      { safe: true },
+    );
+    if (!sure) return false;
+    const now = await client.get<Settings>(`/projects/${projectId}/settings`);
+    await client.patch(`/projects/${projectId}/settings`, { agent: { allowBash: [...new Set([...now.agent.allowBash, ...rules])] } });
+    return true;
+  };
+
   const retryJob = async () => {
     const j = selectedJob();
     if (!j || j.state !== "failed" || modals.open) return;
     try {
+      if (!(await modals.run(() => allowRefused(j.id, j.projectId)))) return;
       await client.post(`/jobs/${j.id}/retry`);
       note = `${jobName(j.type)} retrying`;
     } catch (err) {
@@ -1062,6 +1093,11 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       if (!ok) return;
     }
     try {
+      if (action === "retry") {
+        const { jobs } = await client.get<{ jobs: Job[] }>(`/works/${w.id}`);
+        const failed = jobs.filter((j) => j.state === "failed" && !KNOWLEDGE_JOB_TYPES.includes(j.type)).at(-1);
+        if (failed && !(await modals.run(() => allowRefused(failed.id, w.projectId)))) return;
+      }
       await client.post(`/works/${w.id}/${action}`);
       followWork = w.id;
       note = action === "go" ? `WO-${w.number} started` : action === "cancel" ? `WO-${w.number} cancelled` : `WO-${w.number} retrying`;

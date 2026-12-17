@@ -80,7 +80,7 @@ export const reload = (deps: ReloadDeps = real): Command => ({
     for (const argv of checks) {
       progress(`${argv.join(" ")}…`);
       const r = await deps.check(argv);
-      if (!r.ok) throw new Failed(`\`${argv.join(" ")}\` failed, so the daemon wasn't touched:\n${r.output.split("\n").slice(-60).join("\n")}`);
+      if (!r.ok) throw new Failed(`\`${argv.join(" ")}\` failed, so the daemon wasn't touched:\n${r.output.split("\n").filter((l) => !l.startsWith("(pass)")).slice(-80).join("\n")}`);
     }
     const until = Date.now() + deps.settleMs;
     for (let busy = await inDaemon(c); busy.length; busy = await inDaemon(c)) {

@@ -1,6 +1,6 @@
 // What agent runs may run: the folders put first on PATH, and the commands Claude Code refused a run because nobody
 // was there to approve them, as rules you can allow.
-import type { AllowChoice, Settings } from "@factory/core";
+import { type AllowChoice, DEFAULT_ALIAS, type Settings, statePaths } from "@factory/core";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -40,3 +40,13 @@ export function allowChoices(refused: string[], have: string[]): AllowChoice[] {
   }
   return [...out.values()];
 }
+
+/**
+ * Deny rules that keep a run from controlling factory (`<alias> cmd`), whatever the project allows: what it reads, such
+ * as a card, is written by other people, and those commands apply at once.
+ */
+export const controlRules = (home: string, alias: string): string[] => [
+  ...[...new Set([alias, DEFAULT_ALIAS])].flatMap((a) => [`Bash(${a})`, `Bash(${a} *)`]),
+  "Bash(bun *packages/tui/src/main.ts*)",
+  `Read(/${statePaths(home).auth})`,
+];

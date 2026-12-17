@@ -36,8 +36,8 @@ const TOOLS_EDIT = "Read,Edit,Write,Glob,Grep,Bash";
 const FILES = { planning: "plan.md", development: "dev-summary.md", testing: "test-report.md" } as const;
 const LOG_KEEP = 200;
 
-// `gh`: its path, or null when it isn't on the daemon's PATH.
-type Ctx = { db: Db; clickup: () => Promise<ClickUp>; worksDir: string; gh: string | null };
+// `gh`: its path, or null when it isn't on the daemon's PATH. `deny`: rules every run gets (controlRules).
+type Ctx = { db: Db; clickup: () => Promise<ClickUp>; worksDir: string; gh: string | null; deny: string[] };
 
 const slug = (s: string) =>
   s
@@ -99,7 +99,7 @@ function checkout(ctx: Ctx, w: Work) {
 // settings (docs/BASIC.md), so the daemon checks results itself too.
 // `scripts`: the rules for the scripts it was given.
 const ALWAYS = ["git status", "git diff", "git log", "git show"];
-const agentSettings = (s: Settings, scripts: string[]) => {
+const agentSettings = (s: Settings, scripts: string[], deny: string[]) => {
   const test = s.agent.testCommand.trim();
   return {
     permissions: {
@@ -109,7 +109,7 @@ const agentSettings = (s: Settings, scripts: string[]) => {
         ...s.agent.allowBash,
         ...scripts,
       ],
-      deny: ["Bash(git push *)", "Bash(git commit *)", "Bash(gh *)", "Read(./.env*)", "Read(./**/.env*)", "WebFetch"],
+      deny: ["Bash(git push *)", "Bash(git commit *)", "Bash(gh *)", "Read(./.env*)", "Read(./**/.env*)", "WebFetch", ...deny],
     },
     attribution: { commit: "", pr: "" },
   };
@@ -148,7 +148,7 @@ function agentSpec(ctx: Ctx, job: Job, run: Run, stage: keyof typeof FILES, prom
       tools: stage === "planning" ? TOOLS_READ : TOOLS_EDIT,
       permissionMode: "acceptEdits",
       addDirs: [notes, ...known.dirs],
-      settings: stage === "planning" ? undefined : agentSettings(settings, known.allow),
+      settings: stage === "planning" ? { permissions: { deny: ctx.deny } } : agentSettings(settings, known.allow, ctx.deny),
     },
   };
 }
@@ -365,6 +365,10 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
         const { work, project, settings } = load(ctx, job);
         const { cwd } = checkout(ctx, work);
         const planFile = join(notesDir(ctx, work), FILES.planning);
+        // Planned again: the last plan goes in the prompt, so its file can't pass for the new one.
+        const again = typeof job.payload.round === "number";
+        const lastPlan = again ? latest(ctx, work, "plan")?.content : null;
+        if (again) rmSync(planFile, { force: true });
         const prompt = [
           `# Plan WO-${work.number}: ${work.title}`,
           "",
@@ -376,6 +380,17 @@ export function stageHandlers(ctx: Ctx): Record<string, JobHandler> {
           "## Cards",
           "",
           cardsText(ctx, work),
+          ...(again
+            ? [
+                "",
+                "## This is a new plan",
+                "",
+                "The last one got stuck. Don't repeat what failed: question what it took for granted, and plan a way that gets past it. The branch may hold changes from before; check them.",
+                ...(job.payload.why ? ["", "Why it got stuck:", "", "```", tail(String(job.payload.why), 60), "```"] : []),
+                ...(job.payload.note ? ["", "**What the person in charge says about it, which goes before the last plan:**", "", String(job.payload.note)] : []),
+                ...(lastPlan ? ["", "### The last plan", "", lastPlan] : []),
+              ]
+            : []),
           ...commandsNote(settings, "planning"),
           ...retryNote(job, run),
           "",

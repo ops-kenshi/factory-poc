@@ -57,7 +57,8 @@ function commandsText(run: Run): string {
 // The active entries a learn run can see: the project's and the global ones.
 const activeEntries = (db: Db, projectId: string) => db.knowledge.list(projectId).filter((e) => !e.archived);
 
-export function learnHandler(db: Db): JobHandler {
+// `deny`: rules every run gets (controlRules).
+export function learnHandler(db: Db, deny: string[] = []): JobHandler {
   return {
     async prepare(job: Job, run: Run): Promise<AgentSpec | null> {
       const work = job.workId ? db.works.get(job.workId) : null;
@@ -149,7 +150,7 @@ export function learnHandler(db: Db): JobHandler {
         session: sessionName(`fc-${project.name}-wo-${work.number}-learn-${run.id.slice(-6)}`),
         prompt,
         systemPrompt: giveKnowledge(db, run, { job: "learn", projectId: project.id }).systemPrompt,
-        claude: { sessionId: crypto.randomUUID(), model: model.model, effort: model.effort, tools: "Read", jsonSchema: JSON.stringify(learnJsonSchema()) },
+        claude: { sessionId: crypto.randomUUID(), model: model.model, effort: model.effort, tools: "Read", jsonSchema: JSON.stringify(learnJsonSchema()), settings: { permissions: { deny } } },
       };
     },
 

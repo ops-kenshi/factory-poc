@@ -1,12 +1,13 @@
 // Wires the daemon together: db, event log, project intakes, the dispatcher, the runner, timers and the HTTP API.
 import { type Launcher, TmuxLauncher } from "@factory/agent";
 import { type ClickUp, connect, readToken } from "@factory/clickup";
-import { codeVersion, type MachineConfig, statePaths } from "@factory/core";
+import { codeVersion, DEFAULT_ALIAS, type MachineConfig, statePaths } from "@factory/core";
 import { openDb } from "@factory/db";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { ensureSecret } from "./auth.ts";
+import { controlRules } from "./commands.ts";
 import { createDispatcher } from "./dispatcher.ts";
 import { createEventLog } from "./event-log.ts";
 import { knowledgeRoutes } from "./knowledge-routes.ts";
@@ -67,7 +68,7 @@ export interface DaemonDeps {
   download?: typeof fetch;
 }
 
-export type DaemonConfig = Pick<MachineConfig, "home" | "port" | "tokenSource" | "syncOverlapMs">;
+export type DaemonConfig = Pick<MachineConfig, "home" | "port" | "tokenSource" | "syncOverlapMs"> & Partial<Pick<MachineConfig, "alias">>;
 
 export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
   mkdirSync(config.home, { recursive: true, mode: 0o700 });
@@ -90,6 +91,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
       return connection;
     });
 
+  const deny = controlRules(config.home, config.alias ?? DEFAULT_ALIAS);
   const projects = createProjects({ db, log, clickup, overlapMs: config.syncOverlapMs });
   mkdirSync(p.runs, { recursive: true, mode: 0o700 });
   const runner = createRunner({
@@ -98,7 +100,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     launcher: deps.launcher ?? defaultLauncher(),
     holder: machineId(p.machineId),
     runsDir: p.runs,
-    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db), prune: pruneHandler(db), ...stageHandlers({ db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh }) },
+    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db, deny), prune: pruneHandler(db), ...stageHandlers({ deny, db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh }) },
   });
   // New jobs start without waiting for the next tick.
   const dispatcher = createDispatcher(db, log, {

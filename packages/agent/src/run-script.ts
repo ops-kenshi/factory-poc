@@ -17,6 +17,8 @@ export function writeRunScript(o: { dir: string; cwd: string; argv: string[]; bu
     `# factory run: ${o.title.replace(/\n/g, " ")}`,
     `unset ${SCRUBBED_ENV.join(" ")}`,
     `export PATH=${shq(o.path)}`,
+    // `<alias> cmd` refuses to work in a run.
+    "export FACTORY_RUN=1",
     `cd ${shq(o.cwd)} || { echo 127 > ${d("exit_code")}; exit 127; }`,
     `{ ${o.argv.map(shq).join(" ")} < ${d("prompt.md")} 2>> ${d("stderr.log")}`,
     `  echo $? > ${d("exit_code.tmp")} && mv ${d("exit_code.tmp")} ${d("exit_code")}; } \\`,

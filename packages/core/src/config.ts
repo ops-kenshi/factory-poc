@@ -58,6 +58,8 @@ export const statePaths = (home: string) => ({
   works: join(home, "works"),
   // What a clone into a folder with things in it moved aside, one folder per clone.
   cleared: join(home, "cleared"),
+  // Copies of the db, made before new code is loaded.
+  backups: join(home, "backups"),
 });
 
 export function readConfigFile(env: Env = process.env): ConfigFile {

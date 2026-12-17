@@ -98,11 +98,11 @@ export function daemonClient(config: Pick<MachineConfig, "home" | "port">) {
         }
       })();
     },
-    get: <T>(path: string) => call<T>("GET", path),
+    get: <T>(path: string, timeoutMs?: number) => call<T>("GET", path, undefined, timeoutMs),
     // Slow calls (a clone, a worktree try) pass a longer timeout.
     post: <T>(path: string, body?: unknown, timeoutMs?: number) => call<T>("POST", path, body, timeoutMs),
-    patch: <T>(path: string, body: unknown) => call<T>("PATCH", path, body),
-    del: <T>(path: string) => call<T>("DELETE", path),
+    patch: <T>(path: string, body: unknown, timeoutMs?: number) => call<T>("PATCH", path, body, timeoutMs),
+    del: <T>(path: string, timeoutMs?: number) => call<T>("DELETE", path, undefined, timeoutMs),
   };
 }
 

@@ -6,9 +6,11 @@
 //   <alias> status          is it running, and each project's last sync
 //   <alias> logs [-f]       the daemon's log
 //   <alias> snapshot        the TUI, on its Snapshots screen: what factory changed on ClickUp, with snapshots to restore
+//   <alias> cmd …           read and change the running factory (cmd/index.ts); alone, it lists what it can do
 //   <alias>                 the TUI (starts the daemon first if it isn't running)
 import { loadConfig } from "@factory/core";
 import { runTui } from "./app.ts";
+import { cmd } from "./cmd/index.ts";
 import { BOLD, DIM, logs, start, status, stop } from "./service.ts";
 
 const config = loadConfig();
@@ -26,6 +28,7 @@ const usage = () =>
       `  ${config.alias} status       is it running; each project's last sync`,
       `  ${config.alias} logs [-f]    the daemon's log (-f follows it)`,
       `  ${config.alias} snapshot     what factory changed on ClickUp; tag snapshots and restore them`,
+      `  ${config.alias} cmd …        read and change the running factory, e.g. \`${config.alias} cmd work run all\``,
       "",
       DIM("  Rename the command with `just set-alias <name>`; check the machine with `just preflight`."),
     ].join("\n"),
@@ -47,6 +50,9 @@ switch (command) {
     break;
   case "logs":
     code = logs(config, rest.includes("-f") || rest.includes("--follow"));
+    break;
+  case "cmd":
+    code = await cmd(rest, config);
     break;
   case "":
     code = await runTui(config);

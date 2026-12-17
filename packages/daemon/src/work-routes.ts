@@ -9,6 +9,7 @@
 //   POST  /works/:id/go             start a pending work: cards to "ai working", worktree, Planning → Delivery
 //   POST  /works/:id/cancel         stop its runs; the cards stay as they are
 //   POST  /works/:id/retry          retry its failed job
+//   POST  /works/:id/replan {note?}   a waiting work from Planning on again, told why it got stuck and your note
 //   GET   /works/:id/artifacts/:kind  the newest artifact of a kind, with its content
 //   GET   /runs/:id/log?lines=n     a run's output as the pane shows it
 import { formatLine } from "@factory/agent";
@@ -18,8 +19,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { allowChoices } from "./commands.ts";
 import type { EventLog } from "./event-log.ts";
-import { HttpError, json, type RouteFn } from "./server.ts";
+import { body, HttpError, json, type RouteFn } from "./server.ts";
 
+const NOTE_MAX = 8_000;
 const PROMPT_MAX = 512 * 1024;
 
 export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
@@ -68,6 +70,17 @@ export function workRoutes(route: RouteFn, o: { db: Db; log: EventLog }): void {
     const failed = db.jobs.ofWork(w.id).filter((j) => j.state === "failed" && !KNOWLEDGE_JOB_TYPES.includes(j.type)).at(-1);
     if (!failed) throw new HttpError(409, `WO-${w.number} has no failed job`);
     log.append({ kind: "job.retry_requested", source: "api", projectId: w.projectId, workId: w.id, jobId: failed.id });
+    return json({ ok: true }, 202);
+  });
+
+  route("POST", "/works/:id/replan", async ({ req, params }) => {
+    const w = work(params.id!);
+    const { note = "" } = await body(req);
+    if (typeof note !== "string" || note.length > NOTE_MAX) throw new HttpError(400, `note must be text of at most ${NOTE_MAX} characters`);
+    if (w.status !== "waiting") throw new HttpError(409, `WO-${w.number} is ${w.status}: only a waiting work can be planned again`);
+    const failed = db.jobs.ofWork(w.id).find((j) => j.state === "failed" && (j.type === "worktree" || j.type === "tracker.move"));
+    if (failed || !w.worktreePath) throw new HttpError(409, `WO-${w.number} stopped before Planning: retry it instead`);
+    log.append({ kind: "work.replan_requested", source: "api", projectId: w.projectId, workId: w.id, payload: { note: note.trim() } });
     return json({ ok: true }, 202);
   });
 

@@ -51,7 +51,7 @@ export type Screen = {
 
 export type Target = { kind: "card" | "work" | "job" | "snapshot" | "knowledge"; id: string };
 /** `work`: the work it's for. */
-export type Command = { name: "sync" | "regroup" | "settings" | "add-project" | "go" | "cancel" | "retry" | "attach" | "new-snapshot"; work?: string };
+export type Command = { name: "sync" | "regroup" | "settings" | "add-project" | "go" | "cancel" | "retry" | "replan" | "attach" | "new-snapshot"; work?: string };
 
 export type ScreenId = "factory" | "snapshots" | "knowledge" | "logs" | "status" | "keyboard";
 export type ScreenDef = { id: ScreenId; name: string; mount: (c: ScreenContext) => Screen };

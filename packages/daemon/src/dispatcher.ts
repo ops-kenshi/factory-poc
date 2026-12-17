@@ -18,6 +18,7 @@ import {
   PRUNE_MIN,
   pruneDrafts,
   type Settings,
+  STAGES,
   type StageName,
   type StageState,
   validateLearn,
@@ -83,6 +84,7 @@ export interface Snapshot {
   // Whether a card has a tag: as last synced, or put on by factory since.
   cardTagged(projectId: string, cardId: string, tag: string): boolean;
   work(id: string): Work | null;
+  workJobs(workId: string): Job[];
   // The active entries of the global scope and a project's.
   knowledge(projectId: string): KnowledgeEntry[];
   // Knowledge changes that wait for you or were turned down.
@@ -105,15 +107,16 @@ export type Action =
   // A snapshot at the newest footprint (before a go: restoring it undoes what the run changes on ClickUp).
   | { kind: "snapshot"; projectId: string; name: string; workId: string };
 
-const stageJob = (w: Work, type: string, seq: number): Action => ({
+// `round`: set once a work was planned again (the event's seq), so its stages get new jobs.
+const stageJob = (w: Work, type: string, seq: number, payload: { round?: number; note?: string; why?: string } = {}): Action => ({
   kind: "enqueue",
   job: {
     projectId: w.projectId,
     type,
     workId: w.id,
     maxAttempts: AGENT_STAGES.has(type) ? AGENT_MAX_ATTEMPTS : SHELL_MAX_ATTEMPTS,
-    dedupeKey: `${type}:${w.id}:r1`,
-    payload: {},
+    dedupeKey: `${type}:${w.id}:r1${payload.round ? `:${payload.round}` : ""}`,
+    payload,
     createdByEvent: seq,
   },
 });
@@ -125,7 +128,7 @@ function afterSuccess(job: Job, w: Work, seq: number): Action[] {
   const next = NEXT[job.type];
   if (next === "done") {
     out.push({ kind: "workStatus", workId: w.id, status: "delivered", event: { kind: "work.delivered", source: "dispatcher" } });
-  } else if (next) out.push(stageJob(w, next, seq));
+  } else if (next) out.push(stageJob(w, next, seq, typeof job.payload.round === "number" ? { round: job.payload.round } : {}));
   return out;
 }
 
@@ -251,6 +254,21 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
           job: { projectId: w.projectId, type: "tracker.move", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.move:${w.id}:ai working`, payload: { to: "ai working" }, createdByEvent: e.seq },
         },
         stageJob(w, "worktree", e.seq),
+      ];
+    }
+
+    // A stuck work, planned again: every stage from Planning on, in the same worktree, with what's known by now.
+    case "work.replan_requested": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      if (!w || w.status !== "waiting" || !w.worktreePath) return [];
+      const jobs = snap.workJobs(w.id).filter((j) => STAGE_JOBS.has(j.type));
+      const why = jobs.filter((j) => j.state === "failed").at(-1)?.lastError ?? w.waitingReason ?? "";
+      const note = typeof e.payload.note === "string" ? e.payload.note : "";
+      return [
+        ...jobs.filter((j) => j.state !== "succeeded" && j.state !== "cancelled").map((j): Action => ({ kind: "jobState", jobId: j.id, state: "cancelled" })),
+        ...STAGES.map((name): Action => ({ kind: "stage", workId: w.id, name, state: "pending" })),
+        { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.replanned", source: "dispatcher" } },
+        stageJob(w, "planning", e.seq, { round: e.seq, note, why }),
       ];
     }
 
@@ -382,6 +400,7 @@ export function dbSnapshot(db: Db): Snapshot {
       ((db.cards.raw(projectId, cardId)?.tags ?? []) as { name: string }[]).some((t) => t.name.toLowerCase() === tag.toLowerCase()) ||
       db.footprints.tagged(projectId, cardId, tag),
     work: (id) => db.works.get(id),
+    workJobs: (id) => db.jobs.ofWork(id),
     knowledge: (projectId) => db.knowledge.list(projectId).filter((e) => !e.archived),
     decided: (projectId) => db.knowledge.decided(projectId),
     pruneScopes: () => {

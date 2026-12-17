@@ -31,6 +31,7 @@ export const ACTIONS = [
   { id: "factory.go", name: "Go on a work", place: "Factory", keys: ["g"] },
   { id: "factory.cancel", name: "Cancel a work", place: "Factory", keys: ["x"] },
   { id: "factory.retry", name: "Retry a work or job", place: "Factory", keys: ["r"] },
+  { id: "factory.replan", name: "Plan a stuck work again", place: "Factory", keys: ["P"] },
   { id: "factory.attach", name: "Attach to the Claude session", place: "Factory", keys: ["a"] },
   { id: "factory.open", name: "Open in the browser", place: "Factory", keys: ["o"] },
   { id: "factory.sync", name: "Sync now", place: "Factory", keys: ["s"] },

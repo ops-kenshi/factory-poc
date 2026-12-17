@@ -806,7 +806,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       const w = allWorks.find((x) => x.id === works.selected!.id);
       if (w?.status === "pending") k.push([H("factory.go"), "go"]);
       if (w?.status === "active") k.push([H("factory.attach"), "attach"]);
-      if (w?.status === "waiting") k.push([H("factory.retry"), "retry"]);
+      if (w?.status === "waiting") k.push([H("factory.retry"), "retry"], [H("factory.replan"), "plan again"]);
       if (w && w.status !== "delivered" && w.status !== "cancelled") k.push([H("factory.cancel"), "cancel"]);
     }
     k.push([H("factory.sync"), "sync"], [H("factory.regroup"), "regroup"], [H("factory.settings"), "settings"], [H("factory.projects"), "projects"], [H("app.screens"), "screens"], [H("app.quit"), "quit"]);
@@ -1107,6 +1107,24 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     renderBar();
   };
 
+  const replan = async () => {
+    const w = selectedWork();
+    if (!w || w.status !== "waiting" || modals.open) return;
+    const text = await modals.text(`Plan WO-${w.number} again`, {
+      note: [[{ text: "Claude gets the old plan and why it got stuck, then every stage" }], [{ text: "runs again in the same worktree. Anything it should know?" }]],
+      placeholder: "optional: what to do differently",
+    });
+    if (text === null) return;
+    try {
+      await client.post(`/works/${w.id}/replan`, { note: text });
+      followWork = w.id;
+      note = `WO-${w.number} is being planned again`;
+    } catch (err) {
+      note = errText(err);
+    }
+    renderBar();
+  };
+
   // Hands the terminal to the stage's tmux session; q, esc or ctrl-c come back.
   const attach = async () => {
     const w = selectedWork();
@@ -1185,6 +1203,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       await open({ kind: "work", id: c.work });
       if (works.selected?.id !== c.work) return;
       if (c.name === "attach") void attach();
+      else if (c.name === "replan") void replan();
       else if (c.name === "go" || c.name === "cancel" || c.name === "retry") void workAction(c.name);
     }
   };
@@ -1281,6 +1300,9 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       case "factory.retry":
         if (detailOf === "work") void workAction("retry");
         else if (detailOf === "job") void retryJob();
+        return;
+      case "factory.replan":
+        if (detailOf === "work") void replan();
         return;
       case "factory.attach":
         if (detailOf === "work") void attach();

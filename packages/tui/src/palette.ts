@@ -121,6 +121,7 @@ export function entries(d: PaletteData): Entry[] {
     if (w.status === "pending") one("go", "Go on", "Starts the work. Asks first.");
     if (w.status === "active") one("attach", "Attach to", "Opens the running stage's Claude session.");
     if (w.status === "waiting") one("retry", "Retry", "Tries the failed stage again.");
+    if (w.status === "waiting") one("replan", "Plan again", "Every stage again, with a new plan. Asks for a note first.");
     if (w.status !== "delivered" && w.status !== "cancelled") one("cancel", "Cancel", "Stops the work. Asks first.");
   }
   for (const s of d.snapshots) {

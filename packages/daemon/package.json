@@ -18,6 +18,7 @@
     "@factory/clickup": "workspace:*",
     "@factory/core": "workspace:*",
     "@factory/db": "workspace:*",
+    "@factory/gh": "workspace:*",
     "@factory/git": "workspace:*"
   }
 }

@@ -94,6 +94,20 @@
         "typescript": "^5",
       },
     },
+    "packages/gh": {
+      "name": "@factory/gh",
+      "version": "0.1.0",
+      "dependencies": {
+        "@factory/git": "workspace:*",
+        "playwright-core": "^1.66.1",
+      },
+      "devDependencies": {
+        "@types/bun": "latest",
+      },
+      "peerDependencies": {
+        "typescript": "^5",
+      },
+    },
     "packages/git": {
       "name": "@factory/git",
       "version": "0.1.0",
@@ -217,6 +231,8 @@
 
     "@factory/db": ["@factory/db@workspace:packages/db"],
 
+    "@factory/gh": ["@factory/gh@workspace:packages/gh"],
+
     "@factory/git": ["@factory/git@workspace:packages/git"],
 
     "@factory/preflight": ["@factory/preflight@workspace:packages/preflight"],
@@ -264,6 +280,8 @@
     "fsevents": ["fsevents@2.3.3", "", { "os": "darwin" }, "sha512-5xoDfX+fL7faATnagmWPpbFtwh/R77WmMMqqHGS65C3vvB0YHrgF+B1YmZ3441tMj5n63k0212XNoJwzlhffQw=="],
 
     "get-east-asian-width": ["get-east-asian-width@1.7.0", "", {}, "sha512-XjH1AECxf0giL2V1aU8vKyRR2ppRUb5c0EvT7zuJTokQ74bNo52zOtghqdWIqrhUD79fo3x0WfKZdOqxF6LG1Q=="],
+
+    "playwright-core": ["playwright-core@1.66.1", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-lP5efAl+gYWinAxY57w9Nmrx84KG5xTxwNkMp+wygEFVXHLLjSIoVqRqW0DgJlLcTdr4qOKjyiyMb3tLHxJBAg=="],
 
     "string-width": ["string-width@7.2.0", "", { "dependencies": { "emoji-regex": "^10.3.0", "get-east-asian-width": "^1.0.0", "strip-ansi": "^7.1.0" } }, "sha512-tsaTIkKW9b4N+AEj+SVA+WhJzV7/zMhcSu78mLKWSk7cXMOSHsBKFWUs0fWwq8QyK3MgJBQRX6Gbi4kYbdvGkQ=="],
 

@@ -1,0 +1,20 @@
+{
+  "name": "@factory/gh",
+  "module": "src/index.ts",
+  "type": "module",
+  "private": true,
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^5"
+  },
+  "version": "0.1.0",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@factory/git": "workspace:*",
+    "playwright-core": "^1.66.1"
+  }
+}

@@ -5,6 +5,7 @@
 //   bun packages/clickup/src/cli.ts browse <team> <space>       folders and their lists
 //   bun packages/clickup/src/cli.ts statuses <folder> [--lists a,b]   (plus a first guess per step)
 //   bun packages/clickup/src/cli.ts sync <folder> [--lists a,b] [--statuses "a,b"] [--since <ms>] [--markdown]
+//   bun packages/clickup/src/cli.ts comments <task>             each comment's rich text as ClickUp keeps it (JSON)
 //
 // --token-source cards-keychain (default) | factory-keychain
 import { guessStatuses, STEPS } from "@factory/core";
@@ -76,6 +77,12 @@ switch (command) {
     }
     break;
   }
+  case "comments": {
+    if (!a) throw new Error("usage: comments <task>");
+    // The blocks only (formatting, colours, lists), not who wrote them.
+    for (const c of await cu.api.getComments(a)) console.log(JSON.stringify({ id: c.id, date: iso(c.date), text: c.comment_text, comment: c.comment ?? [] }, null, 1));
+    break;
+  }
   default:
-    console.log("usage: browse [team [space]] | statuses <folder> | sync <folder>   (see the top of this file)");
+    console.log("usage: browse [team [space]] | statuses <folder> | sync <folder> | comments <task>   (see the top of this file)");
 }

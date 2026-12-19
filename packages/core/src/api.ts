@@ -44,12 +44,27 @@ export interface Card {
   workNumber: number | null;
   // Its ClickUp tags' names, as last synced.
   tags: string[];
+  // What it says may be spent on it, in USD (cardBudget), as last synced; null when it says nothing.
+  budgetUsd: number | null;
 }
 
 // What Claude was given for a run (GET /runs/:id/prompt); null where the run has none.
 export interface RunPrompt {
   prompt: string | null;
   system: string | null;
+}
+
+/** One of Claude's usage windows: how much of it is used (0-100) and when it starts again (epoch ms). */
+export interface UsageWindow {
+  used: number;
+  resetsAt: number;
+}
+/** Claude's usage limits as the newest run saw them (GET /usage); null where no run has reported one. */
+export interface UsageLimits {
+  fiveHour: UsageWindow | null;
+  sevenDay: UsageWindow | null;
+  /** When the run that reported them started (epoch ms). */
+  seenAt: number | null;
 }
 
 // A run of a comment's text with its inline formatting.
@@ -84,6 +99,26 @@ export interface CardComment {
   // The images in it, in order: `key` is its attachment's id, for GET /projects/:id/cards/:card/images/:key (null
   // when the card has no copy that downloads: shown by name only).
   images: { key: string | null; name: string }[];
+}
+
+// A card as ClickUp has it now, for its detail (GET /projects/:id/cards/:card/detail). A synced card leaves out its
+// description, subtasks and attachments, so it's read when the TUI opens the card.
+export interface CardDetail {
+  // Its description as Markdown (ClickUp's markdown_description), else its plain text; "" when it has none.
+  markdown: string;
+  priority: string | null;
+  // Its list's name.
+  list: string | null;
+  assignees: string[];
+  // Milliseconds since the epoch.
+  startDate: number | null;
+  dueDate: number | null;
+  // Its custom fields that are set, as text.
+  fields: { name: string; value: string }[];
+  subtasks: { id: string; name: string; status: string; closed: boolean }[];
+  checklists: { name: string; items: { name: string; resolved: boolean }[] }[];
+  // Its image attachments' keys (attachmentKey), for GET /projects/:id/cards/:card/images/:key.
+  images: string[];
 }
 
 export interface SyncState {

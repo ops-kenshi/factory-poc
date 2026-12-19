@@ -1,24 +1,16 @@
-// A card's comments, read from ClickUp when the TUI opens the card (the TUI never talks to ClickUp itself).
+// A card's detail and comments, read from ClickUp when the TUI opens the card (the TUI never talks to ClickUp itself).
+//   GET   /projects/:id/cards/:card/detail            its description, fields, subtasks, checklists and images
 //   GET   /projects/:id/cards/:card/comments          newest first, each with its images
 //   GET   /projects/:id/cards/:card/images/:key       an image's bytes (the card's attachment with that id)
 import type { ClickUp } from "@factory/clickup";
-import type { CardComment, CommentLine, CommentSpan } from "@factory/core";
+import { attachmentKey, type CardComment, type CommentLine, type CommentSpan } from "@factory/core";
 import type { Db } from "@factory/db";
+import { cardDetail } from "./card-detail.ts";
 import { HttpError, json, type RouteFn } from "./server.ts";
 
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp"]);
 // Images downloaded lately, by attachment id (an attachment never changes): up to about 64 MB.
 const CACHE_BYTES = 64 * 1024 * 1024;
-
-// An attachment's id, as every URL to it carries it: /<team>/<id>/<name>. A comment's own link to an image opens
-// ClickUp's viewer page; this is how it's matched to the card's attachment, whose link downloads the file.
-export function attachmentKey(url: string): string {
-  try {
-    return new URL(url).pathname.split("/")[2] || url;
-  } catch {
-    return url;
-  }
-}
 
 // The images embedded in a comment's rich content (its `comment` blocks), in order. comment_text only has a
 // filename for them.
@@ -118,6 +110,11 @@ export function commentRoutes(route: RouteFn, o: { db: Db; clickup: () => Promis
       throw new HttpError(502, err instanceof Error ? err.message : String(err));
     }
   };
+
+  route("GET", "/projects/:id/cards/:card/detail", async ({ params }) => {
+    card(params.id!, params.card!);
+    return json(cardDetail(await upstream(async () => (await o.clickup()).api.getTask(params.card!))));
+  });
 
   route("GET", "/projects/:id/cards/:card/comments", async ({ params }) => {
     card(params.id!, params.card!);

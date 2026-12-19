@@ -56,6 +56,7 @@ sf cmd gh login                               # sign into GitHub once, for the i
    - **Generated files are made before Development.** Runs can't use npm, pip or docker, so a plan that needs a lockfile or pinned requirements puts the command that makes them, with the project's own image, in a `## Generate` section. The daemon runs it in the worktree at the start of Development, outside Claude's sandbox and without factory's tokens, once per plan (`generate.log` in the run's folder), and tells Development what it made. If it fails, Development doesn't start and the work waits with its output. The project setting `agent.generate` (settings → Commands → Run generate commands) is on by default; off, the commands are left for a person and Development blocks until the files are there.
    - **Testing checks what the cards ask, nothing more.** Planning turns each requirement into the simplest check that proves it (a card that adds a file: the file is there). Testing runs those checks, and its report starts `FAILED:` when one isn't met. The project's test command runs as the gate only when the plan ends its test plan with `Test command: run` (or doesn't say); `Test command: skip` leaves it out, so a config or generated-file change doesn't need the suite's tools installed. A test command that can't run at all (exit 126 or 127, e.g. not installed) makes the work wait at once, without retries.
 5. **Deliver.** factory pushes the branch, opens the PR, comments its link on each card and moves the cards to "ready for human".
+6. **Clean up.** Once the PR merges or closes (looked at every 10 minutes), or the work is cancelled, factory runs the worktree's teardown and removes the worktree and the local branch. The branch on origin stays (WORK_ORDERS.md "Cleaning up").
 
 Every change factory makes on ClickUp is recorded as a **footprint**, so a test run can be rolled back with `<alias> snapshot`.
 
@@ -182,7 +183,6 @@ Learning and pruning are turned on or off under **Knowledge** in the settings.
 - Revisions when a card changes after its work started (the work is only flagged "changed")
 - The Assessment and Review stages
 - Marking cards "complete" when the PR merges
-- Removing a finished work's worktree and branch
 - Running in the main checkout when worktrees are off
 - Docker (M8) and the GUI
 - `setup-opinionated`: a seeder that fills a new factory with the owner's opinions as ordinary, deletable knowledge and

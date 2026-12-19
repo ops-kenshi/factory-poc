@@ -84,6 +84,7 @@ Every action the Dispatcher takes is itself written as an event, so a work's tim
 | debounce | a card or Slack event arrives | after the quiet window → `work-creation` |
 | retry backoff | a run fails under budget | after the backoff → job queued again |
 | `prune-check` | the daemon starts, and each time it fires | a day later → `prune` for the scopes that are due. Missed while off: at the next start |
+| `pr-check` | the daemon starts, and each time it fires | 10 minutes later → a `pr-check` job for each project with delivered works whose PRs are open. A merged or closed PR → `cleanup` (WORK_ORDERS.md "Cleaning up") |
 
 ## Open questions
 

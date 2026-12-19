@@ -142,6 +142,16 @@ Where the branch starts is decided before the worktree is made, and again after 
 
 A branch that already has commits (planned again) is rebased; one that doesn't rebase cleanly makes the work wait. The cards get a comment saying what the work is built on or waits for, and the PR's comment says which PR to merge first. The TUI shows blockers in their own section above a work's, job's or card's References.
 
+## Cleaning up
+
+A work's worktree and its local branch go once nothing needs them:
+
+- **Its PR merged or closed.** Every 10 minutes, while a project has delivered works whose PRs are open, a `pr-check` job asks gh about each. A merged or closed one is noted on the work (`work.pr_closed`).
+- **It was cancelled.**
+- **And no learn run of it is left**, since learn reads the worktree's Claude conversation. A learn job still queued or running holds the cleanup until it ends.
+
+Then the `cleanup` job runs the worktree's teardown command, removes the worktree, deletes the local branch and marks the work cleaned up (`work.cleaned_up`). The branch on origin stays: the PR points at it, and so do works stacked on it. Each step is safe to run again. `work show` and the work's Overview say when the PR merged or closed and when it was cleaned up.
+
 ## Job types (proposed)
 
 Every job runs on a daemon; the server runs no AI. Context Diff and Supersede are not jobs: the server works out the diff, and the daemon handles supersede.
@@ -159,6 +169,8 @@ Every job runs on a daemon; the server runs no AI. Context Diff and Supersede ar
 | Maintenance | `rebase` | push to base branch | a work | The base branch moved: resolves conflicts and migration collisions. The deterministic shell tries first. |
 | Knowledge | `learn` | work delivered · work stuck · stage failed (before its retry or new plan) | a work | Writes down what will help later works, if anything (`KNOWLEDGE.md`). Never changes the work; a failed stage's next step waits for it |
 | Knowledge | `prune` | daily timer, when a scope is due · by hand | none | Archives, merges and rewords knowledge that no longer helps |
+| Maintenance | `pr-check` | 10-minute timer, while a project has PRs in review | none | Asks gh whether delivered works' PRs merged or closed (`work.pr_closed`) |
+| Maintenance | `cleanup` | PR merged or closed · work cancelled, after its learn run | a work | Runs the teardown, removes the worktree and the local branch ("Cleaning up") |
 | Optional | `investigate` | log alert webhook | none | Turns logs or an incident into findings; may propose a work |
 | Optional | `deps-update` | cron, weekly | none | Dependency and security bumps |
 | Optional | `docs-upkeep` | PR merged webhook | none | Keeps docs in step after a work is done |

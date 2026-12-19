@@ -5,6 +5,7 @@
 //   POST   /knowledge {scope, kind, title, summary?, body, jobs?, reason?}   a new entry, pinned unless told otherwise
 //   PATCH  /knowledge/:id {title?, summary?, body?, jobs?, pinned?, archived?, reason?}
 //   GET    /knowledge/changes?scope=&limit=   the history, newest first
+//   GET    /runs/:id/learned                  what a learn run changed and confirmed (RunLearned)
 //   POST   /knowledge/changes/:id/approve     409 when what it changes isn't as it was any more
 //   POST   /knowledge/changes/:id/reject
 //   POST   /knowledge/restore/plan {scope, seq}   what a restore to that change would do
@@ -20,6 +21,7 @@ import {
   type KnowledgeContent,
   type KnowledgeEntry,
   type KnowledgeList,
+  type RunLearned,
   sameContent,
   settingChanges,
   type Settings,
@@ -124,6 +126,20 @@ export function knowledgeRoutes(route: RouteFn, o: { db: Db; log: EventLog }): v
   route("GET", "/knowledge/changes", ({ url }) => {
     const limit = Math.min(1000, Number(url.searchParams.get("limit") ?? 200) || 200);
     return json(db.knowledge.changes(scope(url.searchParams.get("scope")), { limit }));
+  });
+
+  route("GET", "/runs/:id/learned", ({ params }) => {
+    const all = db.knowledge.ofRun(params.id!);
+    // Approving a proposal writes an applied change from the same run: the proposal (now approved) stands for both.
+    const approved = new Set(all.filter((c) => c.state === "approved").map((c) => c.after.title));
+    const changes = all.filter((c) => !(c.state === "applied" && approved.has(c.after.title)));
+    const row = db.sqlite.query<{ payload_json: string }, [string]>("SELECT payload_json FROM events WHERE run_id = ? AND kind = 'knowledge.proposed' ORDER BY seq DESC LIMIT 1").get(params.id!);
+    const ids = ((row ? (JSON.parse(row.payload_json) as { output?: { confirm?: unknown } }).output?.confirm : null) ?? []) as unknown[];
+    const confirmed = ids.flatMap((id) => {
+      const e = typeof id === "string" ? db.knowledge.get(id) : null;
+      return e ? [{ id: e.id, title: e.title }] : [];
+    });
+    return json({ changes, confirmed } satisfies RunLearned);
   });
 
   const proposal = (id: string) => {

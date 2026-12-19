@@ -83,6 +83,13 @@ export interface KnowledgeDraft {
   proposed: boolean;
 }
 
+// GET /runs/:id/learned: what a learn run changed, each as it stands now (a proposal you approved shows once, as
+// approved), and the entries it confirmed.
+export interface RunLearned {
+  changes: KnowledgeChange[];
+  confirmed: { id: string; title: string }[];
+}
+
 // GET /knowledge?project=
 export interface KnowledgeList {
   entries: (KnowledgeEntry & { usage: KnowledgeUsage })[];
@@ -202,6 +209,17 @@ export function planKnowledgeRestore(changes: KnowledgeChange[], seq: number): K
 export const RUN_CAP = 8_000;
 
 const isFor = (e: KnowledgeContent, job: AgentJob) => (e.jobs.length ? e.jobs.includes(job) : (WORK_JOBS as readonly AgentJob[]).includes(job));
+// Only these runs have Bash, so only they are given scripts (daemon/src/stages.ts).
+const SCRIPT_JOBS: readonly AgentJob[] = ["development", "testing"];
+
+// The steps whose agents an entry reaches, as selectForRun and the presets give them: none when it's archived, a preset
+// its own step, a script the steps with Bash. A limitation reaches the steps it names like context does, so they plan
+// around what factory can't do.
+export function givenTo(e: KnowledgeContent & { preset?: boolean }): AgentJob[] {
+  if (e.archived || e.kind === "setting") return [];
+  if (e.preset) return AGENT_JOBS.filter((j) => e.jobs.includes(j));
+  return AGENT_JOBS.filter((j) => isFor(e, j) && (e.kind !== "script" || SCRIPT_JOBS.includes(j)));
+}
 
 // What a run of `job` gets: pinned entries first, then the project's before global ones, then the newest. Context that
 // doesn't fit `cap` is in `more`.
@@ -212,7 +230,8 @@ export function selectForRun(entries: KnowledgeEntry[], o: { job: AgentJob; proj
   let room = o.cap ?? RUN_CAP;
   const context: KnowledgeEntry[] = [];
   const more: KnowledgeEntry[] = [];
-  for (const e of mine.filter((x) => x.kind === "context")) {
+  // Limitations first: what factory can't do decides what a step may plan or try at all.
+  for (const e of [...mine.filter((x) => x.kind === "limitation"), ...mine.filter((x) => x.kind === "context")]) {
     const size = e.title.length + e.summary.length + e.body.length;
     if (size <= room) {
       context.push(e);

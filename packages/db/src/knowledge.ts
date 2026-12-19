@@ -158,6 +158,11 @@ export function knowledgeRepo(sqlite: Database, settings: ReturnType<typeof sett
         .map(toEntry);
     },
 
+    // What one run changed, oldest first.
+    ofRun(runId: string): KnowledgeChange[] {
+      return sqlite.query<ChangeRow, [string]>("SELECT * FROM knowledge_changes WHERE run_id = ? ORDER BY seq").all(runId).map(toChange);
+    },
+
     // What waits for you, of the global scope and a project's. Oldest first.
     proposed(projectId: string | null): KnowledgeChange[] {
       return sqlite

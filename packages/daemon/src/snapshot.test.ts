@@ -2,7 +2,7 @@
 // ClickUp shows now, conflicts left alone unless overwritten, and no restore while a job is open.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { connect } from "@factory/clickup";
-import type { Project, RestorePreview, RestoreResult, SnapshotTag } from "@factory/core";
+import type { ListStatusResult, Project, RestorePreview, RestoreResult, SnapshotTag } from "@factory/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,6 +15,8 @@ let statuses: Map<string, string>;
 let comments: Map<string, { card: string; text: string }>;
 let writes: string[];
 let tags: Map<string, Set<string>>;
+// The list each card is in (L1 unless said).
+let listOf: Map<string, string>;
 const fakeFetch = async (url: string, init?: RequestInit) => {
   const u = new URL(url);
   const method = init?.method ?? "GET";
@@ -57,6 +59,15 @@ const fakeFetch = async (url: string, init?: RequestInit) => {
     writes.push(`text ${m[1]}`);
     return Response.json({});
   }
+  // Lists: each card's list, and every list's statuses.
+  m = u.pathname.match(/\/list\/(\w+)\/task$/);
+  if (m) {
+    const page = Number(u.searchParams.get("page") ?? 0);
+    const ids = page ? [] : [...statuses.keys()].filter((id) => (listOf.get(id) ?? "L1") === m![1]);
+    return Response.json({ tasks: ids.map((id) => ({ id, name: `Card ${id}`, url: "u", tags: [], list: { id: listOf.get(id) ?? "L1" }, status: { status: statuses.get(id) }, date_updated: "1" })) });
+  }
+  m = u.pathname.match(/\/list\/(\w+)$/);
+  if (m) return Response.json({ id: m[1], name: `List ${m[1]}`, statuses: ["backlog", "to do", "ready for ai"].map((status, orderindex) => ({ status, orderindex })) });
   if (u.pathname.endsWith("/folder/F1/list")) return Response.json({ lists: [] });
   return new Response("not found", { status: 404 });
 };
@@ -77,6 +88,7 @@ beforeEach(async () => {
   comments = new Map([["9", { card: "a", text: "someone's note" }]]);
   writes = [];
   tags = new Map();
+  listOf = new Map();
   home = mkdtempSync(join(tmpdir(), "factory-snap-"));
   daemon = startDaemon(
     { home, port: 0, tokenSource: "cards-keychain", syncOverlapMs: 0 },
@@ -191,4 +203,29 @@ test("factory's rich-text comment is recorded as ClickUp writes its text, so a r
   expect(daemon.db.footprints.list(project.id, { limit: 5 })[0]!.after).toBe(comments.get(id)!.text);
   const plan = await read<RestorePreview>(post(`/snapshots/${snap.id}/restore/plan`));
   expect(plan.checks.map((c) => [c.kind, c.state])).toEqual([["delete", "ok"]]);
+});
+
+test("a list's cards to one status: only a list the project reads, a dry run first, then undone by its snapshot", async () => {
+  statuses.set("c", "ready for ai");
+  listOf.set("c", "L2");
+  await api(`/projects/${project.id}/settings`, { method: "PATCH", body: JSON.stringify({ clickup: { listIds: ["L1"] } }) });
+  const set = (list: string, b: object) => post(`/projects/${project.id}/lists/${list}/status`, b);
+
+  // Another list of ClickUp, or a status the list hasn't: refused.
+  expect((await set("L2", { to: "backlog", apply: true })).status).toBe(400);
+  expect((await set("L1", { to: "done", apply: true })).status).toBe(400);
+  expect(statuses.get("c")).toBe("ready for ai");
+
+  const dry = await read<ListStatusResult>(set("L1", { to: "Backlog" }));
+  expect(dry).toMatchObject({ to: "backlog", cards: 2, applied: false, snapshot: null });
+  expect(dry.moves.map((m) => `${m.id}:${m.from}`)).toEqual(["a:to do", "b:to do"]);
+  expect(writes).toEqual([]);
+
+  const done = await read<ListStatusResult>(set("L1", { to: "backlog", apply: true }));
+  expect(done).toMatchObject({ applied: true, failed: [], snapshot: { name: "before List L1 → backlog" } });
+  expect(writes).toEqual(["status a backlog", "status b backlog"]);
+  expect([statuses.get("a"), statuses.get("b"), statuses.get("c")]).toEqual(["backlog", "backlog", "ready for ai"]);
+
+  expect((await read<RestoreResult>(post(`/snapshots/${done.snapshot!.id}/restore`))).applied).toHaveLength(2);
+  expect([statuses.get("a"), statuses.get("b")]).toEqual(["to do", "to do"]);
 });

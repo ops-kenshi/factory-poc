@@ -496,6 +496,9 @@ test("a work nothing runs for can be deleted, with its jobs; an active one can't
   expect((await api(`/works/${work.id}/delete`, { method: "POST" })).status).toBe(409);
   expect((await api(`/works/${work.id}/cancel`, { method: "POST" })).status).toBe(202);
   await until(() => current().status === "cancelled", "cancel");
+  // Cancelling removes its worktree first.
+  await until(() => current().cleanedAt !== null, "the cleanup");
+  expect(existsSync(dev.cwd)).toBe(false);
   const jobs = daemon.db.jobs.ofWork(work.id).map((j) => j.id);
   expect(jobs.length).toBeGreaterThan(0);
   expect((await api(`/works/${work.id}/delete`, { method: "POST" })).status).toBe(202);

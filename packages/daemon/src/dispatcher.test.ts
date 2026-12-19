@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { type Card, defaultSettings, type FactoryEvent, type Job, type KnowledgeChange, type Settings, type Work } from "@factory/core";
-import { cardSetKey, PRUNE_CHECK_MS, type PruneScope, rules, type Snapshot } from "./dispatcher.ts";
+import { cardSetKey, PR_CHECK_MS, PRUNE_CHECK_MS, type PruneScope, rules, type Snapshot } from "./dispatcher.ts";
 
 const event = (kind: string, more: Partial<FactoryEvent> = {}): FactoryEvent => ({
   seq: 7,
@@ -59,6 +59,7 @@ function snap(
     decided: () => o.decided ?? [],
     spent: () => o.spent ?? 0,
     pruneScopes: () => o.scopes ?? [],
+    projectIds: () => ["p"],
   };
 }
 
@@ -362,4 +363,66 @@ test("the daily check prunes only the scopes that are due, and sets the next che
   off.knowledge.prune = false;
   expect(pruned({}, off)).toEqual([]);
   expect(rules(event("timer.fired", { payload: { kind: "prune-check" } }), snap(), now)).toEqual([expect.objectContaining({ kind: "timer", fireAt: now + PRUNE_CHECK_MS })]);
+});
+
+// Cleaning up (docs/WORK_ORDERS.md "Cleaning up").
+const delivered = (o: Partial<Work> = {}) =>
+  work({ status: "delivered", prUrl: "https://github.com/o/r/pull/1", branch: "factory/wo-3-x", worktreePath: "/r/.worktrees/x", prClosedAt: null, cleanedAt: null, ...o });
+const cleanups = (actions: ReturnType<typeof rules>) => actions.filter((a) => a.kind === "enqueue" && a.job.type === "cleanup");
+
+test("the PR timer comes back every 10 minutes and queues a pr-check for a project with a PR in review", () => {
+  const now = 1_000;
+  expect(rules(event("timer.fired", { payload: { kind: "pr-check" } }), snap({ work: delivered() }), now)).toEqual([
+    expect.objectContaining({ kind: "timer", key: "pr-check", fireAt: now + PR_CHECK_MS }),
+    expect.objectContaining({ kind: "enqueue", job: expect.objectContaining({ projectId: "p", type: "pr-check" }) }),
+  ]);
+});
+
+test("no pr-check while one is open, or when no PR is in review", () => {
+  const fired = event("timer.fired", { payload: { kind: "pr-check" } });
+  const only = (a: ReturnType<typeof rules>) => a.map((x) => x.kind);
+  expect(only(rules(fired, snap({ work: delivered(), open: [job({ type: "pr-check", state: "queued" })] })))).toEqual(["timer"]);
+  expect(only(rules(fired, snap({ work: delivered({ prClosedAt: 5 }) })))).toEqual(["timer"]);
+  expect(only(rules(fired, snap({ work: delivered({ prUrl: null }) })))).toEqual(["timer"]);
+  expect(only(rules(fired, snap({ work: work({ status: "active", prUrl: "u" }) })))).toEqual(["timer"]);
+});
+
+test("the daemon starting sets the PR timer", () => {
+  expect(rules(event("daemon.started"), snap(), 9)).toContainEqual(expect.objectContaining({ kind: "timer", key: "pr-check", fireAt: 9 }));
+});
+
+test("a merged PR is recorded and the work cleaned up", () => {
+  const actions = rules(event("work.pr_closed", { workId: "w", payload: { state: "MERGED" } }), snap({ work: delivered() }));
+  expect(actions[0]).toEqual({ kind: "prClosed", workId: "w", state: "MERGED" });
+  expect(cleanups(actions)).toEqual([expect.objectContaining({ job: expect.objectContaining({ type: "cleanup", workId: "w", dedupeKey: "cleanup:w" }) })]);
+});
+
+test("a closed PR is cleaned up too, but only once", () => {
+  expect(rules(event("work.pr_closed", { workId: "w", payload: { state: "CLOSED" } }), snap({ work: delivered() }))[0]).toEqual({ kind: "prClosed", workId: "w", state: "CLOSED" });
+  expect(rules(event("work.pr_closed", { workId: "w", payload: { state: "MERGED" } }), snap({ work: delivered({ prClosedAt: 1 }) }))).toEqual([]);
+});
+
+test("cleanup waits for a learn run of the work, and comes when it ends", () => {
+  const learning = job({ id: "L", type: "learn", workId: "w", state: "leased" });
+  expect(cleanups(rules(event("work.pr_closed", { workId: "w", payload: { state: "MERGED" } }), snap({ work: delivered(), jobs: [learning] })))).toEqual([]);
+  const after = rules(event("run.succeeded", { jobId: "L", workId: "w" }), snap({ work: delivered({ prClosedAt: 1 }), jobs: [learning] }));
+  expect(cleanups(after)).toHaveLength(1);
+  const failed = rules(event("run.failed", { jobId: "L", workId: "w", payload: { error: "x" } }), snap({ work: delivered({ prClosedAt: 1 }), jobs: [{ ...learning, attempts: 2 }] }));
+  expect(cleanups(failed)).toHaveLength(1);
+});
+
+test("a learn run ending doesn't clean up a work whose PR is still open", () => {
+  const learning = job({ id: "L", type: "learn", workId: "w", state: "leased" });
+  expect(cleanups(rules(event("run.succeeded", { jobId: "L", workId: "w" }), snap({ work: delivered(), jobs: [learning] })))).toEqual([]);
+});
+
+test("a cancelled work is cleaned up; one cleaned already, or never checked out, isn't", () => {
+  const cancelled = event("work.cancelled", { workId: "w" });
+  expect(cleanups(rules(cancelled, snap({ work: delivered({ status: "cancelled", prUrl: null }) })))).toHaveLength(1);
+  expect(rules(cancelled, snap({ work: delivered({ status: "cancelled", cleanedAt: 2 }) }))).toEqual([]);
+  expect(rules(cancelled, snap({ work: work({ status: "cancelled", branch: null, worktreePath: null }) }))).toEqual([]);
+});
+
+test("work.cleaned_up marks the work cleaned", () => {
+  expect(rules(event("work.cleaned_up", { workId: "w" }), snap({ work: delivered() }))).toEqual([{ kind: "cleaned", workId: "w" }]);
 });

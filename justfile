@@ -27,6 +27,10 @@ typecheck:
 test:
     bun test
 
+# Take everyone but you (the ClickUp token's owner) off the watchers of every card in one list; a dry run unless --yes
+unwatch list *args:
+    bun packages/clickup/src/watchers.ts "{{list}}" {{args}}
+
 # Rebase the fork's `factory` branch on jh-peralta's main, push it to your fork, stage the new submodule pointer (commit it after)
 update-clickup:
     git -C packages/clickup/vendor/task-click-up fetch upstream

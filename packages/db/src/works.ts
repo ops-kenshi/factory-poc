@@ -14,6 +14,9 @@ type Row = {
   branch: string | null;
   worktree_path: string | null;
   pr_url: string | null;
+  pr_closed_at: number | null;
+  pr_state: "MERGED" | "CLOSED" | null;
+  cleaned_at: number | null;
   card_changed: number;
   note: string | null;
   stacks: number;
@@ -74,6 +77,9 @@ export function worksRepo(sqlite: Database) {
     branch: r.branch,
     worktreePath: r.worktree_path,
     prUrl: r.pr_url,
+    prClosedAt: r.pr_closed_at,
+    prState: r.pr_state,
+    cleanedAt: r.cleaned_at,
     cardChanged: r.card_changed === 1,
     note: r.note,
     stacks: r.stacks === 1,
@@ -169,6 +175,16 @@ export function worksRepo(sqlite: Database) {
 
     setPr(id: string, url: string, now = Date.now()): void {
       sqlite.query("UPDATE works SET pr_url = ?, updated_at = ? WHERE id = ?").run(url, now, id);
+    },
+
+    // Its PR was seen merged or closed (once).
+    setPrClosed(id: string, state: "MERGED" | "CLOSED", now = Date.now()): void {
+      sqlite.query("UPDATE works SET pr_closed_at = ?, pr_state = ?, updated_at = ? WHERE id = ? AND pr_closed_at IS NULL").run(now, state, now, id);
+    },
+
+    // Its worktree and local branch are gone.
+    setCleaned(id: string, now = Date.now()): void {
+      sqlite.query("UPDATE works SET cleaned_at = ?, updated_at = ? WHERE id = ?").run(now, now, id);
     },
 
     // The current revision's stages, made once (all pending).

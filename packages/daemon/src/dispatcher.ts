@@ -64,6 +64,10 @@ export const RETRY_DELAYS_MS = [30_000, 120_000, 600_000];
 export const PRUNE_CHECK_MS = 86_400_000;
 const PRUNE_TIMER = "prune-check";
 
+// How often delivered works' PRs are looked at, to clean a work up once its PR merges or closes.
+export const PR_CHECK_MS = 10 * 60_000;
+const PR_TIMER = "pr-check";
+
 // A scope of the knowledge store, for deciding whether to prune it.
 export interface PruneScope {
   // "global" or a project's id.
@@ -98,6 +102,7 @@ export interface Snapshot {
   // What a work's runs have cost so far, in USD.
   spent(workId: string): number;
   pruneScopes(): PruneScope[];
+  projectIds(): string[];
 }
 
 export type Action =
@@ -116,7 +121,9 @@ export type Action =
   // `seen`: entries a work showed again. `reviewed`: entries the pruner looked at.
   | { kind: "knowledge"; actor: KnowledgeActor; drafts: KnowledgeDraft[]; seen: string[]; reviewed: string[] }
   // A snapshot at the newest footprint (before a go: restoring it undoes what the run changes on ClickUp).
-  | { kind: "snapshot"; projectId: string; name: string; workId: string };
+  | { kind: "snapshot"; projectId: string; name: string; workId: string }
+  | { kind: "prClosed"; workId: string; state: "MERGED" | "CLOSED" }
+  | { kind: "cleaned"; workId: string };
 
 // `round`: set once a work was planned again (the event's seq), so its stages get new jobs. `again`: a blocked step
 // tried again (the event's seq); only that job is new, and it isn't carried on.
@@ -210,6 +217,20 @@ function learn(e: FactoryEvent, snap: Snapshot, outcome: "delivered" | "stuck"):
       job: { projectId: w.projectId, type: "learn", workId: w.id, maxAttempts: AGENT_MAX_ATTEMPTS, dedupeKey: `learn:${w.id}:${outcome}`, payload: { outcome }, createdByEvent: e.seq },
     },
   ];
+}
+
+// A delivered work whose PR factory still looks at.
+const watchesPr = (w: Work) => w.status === "delivered" && !!w.prUrl && !w.prClosedAt && !w.cleanedAt;
+
+// Cleaning a work up (docs/WORK_ORDERS.md "Cleaning up"): its worktree and local branch go once its PR merged or closed
+// (`closed`: seen just now) or it was cancelled, and once no learn run of it is left to read its worktree's
+// conversation. `ending`: the learn job that is ending now.
+function cleanup(snap: Snapshot, w: Work | null, seq: number, o: { closed?: boolean; ending?: string } = {}): Action[] {
+  if (!w || w.cleanedAt || (!w.worktreePath && !w.branch)) return [];
+  if (!(w.status === "cancelled" || (w.status === "delivered" && (o.closed || w.prClosedAt)))) return [];
+  const learning = snap.workJobs(w.id).some((j) => j.type === "learn" && j.id !== o.ending && (j.state === "queued" || j.state === "leased" || j.state === "waiting"));
+  if (learning) return [];
+  return [{ kind: "enqueue", job: { projectId: w.projectId, type: "cleanup", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `cleanup:${w.id}`, payload: {}, createdByEvent: seq } }];
 }
 
 // Recovering from a failed stage on its own (docs/WORK_ORDERS.md "Recovering"): learn from the failure first, so what it
@@ -428,6 +449,20 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
     case "work.waiting":
       return learn(e, snap, "stuck");
 
+    case "work.cancelled":
+      return cleanup(snap, e.workId ? snap.work(e.workId) : null, e.seq);
+
+    // The pr-check job saw its PR merged or closed.
+    case "work.pr_closed": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      const state = e.payload.state === "MERGED" ? "MERGED" : "CLOSED";
+      if (!w || w.prClosedAt) return [];
+      return [{ kind: "prClosed", workId: w.id, state }, ...cleanup(snap, w, e.seq, { closed: true })];
+    }
+
+    case "work.cleaned_up":
+      return e.workId && snap.work(e.workId) ? [{ kind: "cleaned", workId: e.workId }] : [];
+
     // What a learn or prune run answered: checked by the runner already, and again here against the entries as they are.
     case "knowledge.proposed": {
       const p = e.payload as { by?: string; scope?: string; output?: unknown; full?: string[] };
@@ -447,7 +482,10 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
 
     // Looks at once on start (the machine may have been off), then daily.
     case "daemon.started":
-      return [{ kind: "timer", key: PRUNE_TIMER, fireAt: now, payload: { kind: PRUNE_TIMER } }];
+      return [
+        { kind: "timer", key: PRUNE_TIMER, fireAt: now, payload: { kind: PRUNE_TIMER } },
+        { kind: "timer", key: PR_TIMER, fireAt: now, payload: { kind: PR_TIMER } },
+      ];
 
     case "knowledge.prune_requested": {
       const s = snap.pruneScopes().find((x) => x.scope === e.payload.scope);
@@ -464,7 +502,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "leased") return [];
       const done: Action = { kind: "jobState", jobId: job.id, state: "succeeded", event: { kind: "job.succeeded", source: "dispatcher" } };
-      if (job.type === "learn") return [done, ...afterLearn(snap, job, e.seq)];
+      if (job.type === "learn") return [done, ...afterLearn(snap, job, e.seq), ...cleanup(snap, job.workId ? snap.work(job.workId) : null, e.seq, { ending: job.id })];
       const w = job.workId ? snap.work(job.workId) : null;
       if (!w || w.status !== "active") return [done];
       // The worktree or base job found the work can't go on yet (its dependencies): it waits, not stuck.
@@ -518,7 +556,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
         { kind: "jobState", jobId: job.id, state: "failed", lastError, event: { kind: "job.failed", source: "dispatcher", payload: { error } } },
       ];
       // A learn run for a failure that failed itself: what it was to lead to goes on without it.
-      if (job.type === "learn") return [...failed, ...afterLearn(snap, job, e.seq)];
+      if (job.type === "learn") return [...failed, ...afterLearn(snap, job, e.seq), ...cleanup(snap, job.workId ? snap.work(job.workId) : null, e.seq, { ending: job.id })];
       if (w && w.status === "active") {
         if (STAGE_JOBS.has(job.type)) failed.push({ kind: "stage", workId: w.id, name: job.type as StageName, state: "failed" });
         // Out of tries: a new plan, told why, once per work and while its budget lasts. Then it's yours.
@@ -545,6 +583,14 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
           return k?.prune && !s.running && s.unpinned >= PRUNE_MIN && now - s.since >= k.pruneEveryDays * 86_400_000;
         });
         return [{ kind: "timer", key: PRUNE_TIMER, fireAt: now + PRUNE_CHECK_MS, payload: { kind: PRUNE_TIMER } }, ...due.map((s) => pruneJob(s, e.seq))];
+      }
+      // Each project with PRs to look at gets one pr-check job, unless one is still open.
+      if (e.payload.kind === PR_TIMER) {
+        const due = snap.projectIds().filter((id) => snap.works(id).some(watchesPr) && !snap.openJobs(id, "pr-check").length);
+        return [
+          { kind: "timer", key: PR_TIMER, fireAt: now + PR_CHECK_MS, payload: { kind: PR_TIMER } },
+          ...due.map((projectId): Action => ({ kind: "enqueue", job: { projectId, type: "pr-check", maxAttempts: 1, dedupeKey: `pr-check:${projectId}:${e.seq}`, payload: {}, createdByEvent: e.seq } })),
+        ];
       }
       if (e.payload.kind !== "retry" || typeof e.payload.jobId !== "string") return [];
       const job = snap.job(e.payload.jobId);
@@ -595,6 +641,7 @@ export function dbSnapshot(db: Db): Snapshot {
     knowledge: (projectId) => db.knowledge.list(projectId).filter((e) => !e.archived),
     decided: (projectId) => db.knowledge.decided(projectId),
     spent: (workId) => db.jobs.ofWork(workId).reduce((sum, j) => sum + db.jobs.runs(j.id).reduce((s, r) => s + (r.costUsd ?? 0), 0), 0),
+    projectIds: () => db.projects.list().map((p) => p.id),
     pruneScopes: () => {
       const projects = db.projects.list();
       const active = db.works.lastActiveProject() ?? projects[0]?.id;
@@ -703,6 +750,12 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
         emit({ kind: "knowledge.changed", source: "dispatcher", workId: e.workId, runId: e.runId, payload: { by: a.actor, changes: a.drafts.length, proposed: a.drafts.filter((d) => d.proposed).length } });
         break;
       }
+      case "prClosed":
+        db.works.setPrClosed(a.workId, a.state);
+        break;
+      case "cleaned":
+        db.works.setCleaned(a.workId);
+        break;
       case "deleteWork":
         db.works.delete(a.workId);
         emit({ ...a.event, workId: a.workId });

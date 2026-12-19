@@ -310,4 +310,11 @@ export const MIGRATIONS: string[] = [
   ALTER TABLE works ADD COLUMN note TEXT;
   ALTER TABLE works ADD COLUMN stacks INTEGER NOT NULL DEFAULT 0;
   `,
+  // 11: when factory saw a delivered work's PR merged or closed, and when it removed the work's worktree and branch
+  // (docs/WORK_ORDERS.md "Cleaning up").
+  `
+  ALTER TABLE works ADD COLUMN pr_closed_at INTEGER;
+  ALTER TABLE works ADD COLUMN pr_state TEXT;
+  ALTER TABLE works ADD COLUMN cleaned_at INTEGER;
+  `,
 ];

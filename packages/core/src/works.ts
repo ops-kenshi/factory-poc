@@ -95,6 +95,11 @@ export interface Work {
   branch: string | null;
   worktreePath: string | null;
   prUrl: string | null;
+  // When factory saw its PR merged or closed, and which (MERGED or CLOSED).
+  prClosedAt: number | null;
+  prState: "MERGED" | "CLOSED" | null;
+  // When its worktree and local branch were removed, once its PR merged or closed or it was cancelled.
+  cleanedAt: number | null;
   // A card changed after the work was made (revisions come later).
   cardChanged: boolean;
   // What you said when you last retried or started it (`n`): the next Claude run of its stages reads it, then it's

@@ -9,6 +9,7 @@ import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { ensureSecret } from "./auth.ts";
 import { controlRules } from "./commands.ts";
+import { cleanupHandlers } from "./cleanup.ts";
 import { createDispatcher } from "./dispatcher.ts";
 import { createEventLog } from "./event-log.ts";
 import { ghRoutes } from "./gh-routes.ts";
@@ -101,13 +102,14 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
   const deny = controlRules(config.home, config.alias ?? DEFAULT_ALIAS);
   const projects = createProjects({ db, log, clickup, overlapMs: config.syncOverlapMs });
   mkdirSync(p.runs, { recursive: true, mode: 0o700 });
+  const gh = deps.gh === undefined ? Bun.which("gh") : deps.gh;
   const runner = createRunner({
     db,
     log,
     launcher: deps.launcher ?? defaultLauncher(),
     holder: machineId(p.machineId),
     runsDir: p.runs,
-    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db, deny), prune: pruneHandler(db), ...stageHandlers({ deny, db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh, images: { profile: p.browser, uploads: p.uploads, debug: p.uploadDebug }, upload: deps.upload, repoOf: deps.repoOf, stack: { url: `http://127.0.0.1:${config.port}`, key: (runId) => runKey(secret, runId) } }) },
+    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db, deny), prune: pruneHandler(db), ...stageHandlers({ deny, db, clickup, worksDir: p.works, gh, images: { profile: p.browser, uploads: p.uploads, debug: p.uploadDebug }, upload: deps.upload, repoOf: deps.repoOf, stack: { url: `http://127.0.0.1:${config.port}`, key: (runId) => runKey(secret, runId) } }), ...cleanupHandlers({ db, gh }) },
   });
   // New jobs start without waiting for the next tick.
   const dispatcher = createDispatcher(db, log, {

@@ -109,3 +109,15 @@ export interface RestoreResult {
   gone: string[];
   failed: { id: string; error: string }[];
 }
+
+// POST /projects/:id/lists/:list/status: the list's cards and those not at `to` yet (`moves`). Applied: the snapshot
+// made first, and the moves that failed.
+export interface ListStatusResult {
+  list: { id: string; name: string };
+  to: string;
+  cards: number;
+  moves: { id: string; name: string; from: string }[];
+  applied: boolean;
+  snapshot: { id: string; name: string } | null;
+  failed: { id: string; error: string }[];
+}

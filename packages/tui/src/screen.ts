@@ -825,6 +825,12 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     if (w.rationale) lines.push([dimSeg(plain(w.rationale))], []);
     if (w.cardChanged) lines.push([{ text: "A card changed since this work was made.", fg: theme.waiting }], []);
     if (w.waitingReason) lines.push([{ text: plain(w.waitingReason), fg: theme.waiting }], []);
+    // What became of its PR, and whether its worktree is gone (docs/WORK_ORDERS.md "Cleaning up").
+    const after = [
+      w.prClosedAt ? `PR ${w.prState === "MERGED" ? "merged" : "closed"} ${ago(w.prClosedAt)}` : "",
+      w.cleanedAt ? `worktree and local branch removed ${ago(w.cleanedAt)}` : "",
+    ].filter(Boolean);
+    if (after.length) lines.push([dimSeg(after.join(" · "))], []);
     const retrying = workView?.work.id === w.id ? workView.jobs.find((j) => j.state === "waiting") : undefined;
     if (retrying?.lastError) {
       lines.push(

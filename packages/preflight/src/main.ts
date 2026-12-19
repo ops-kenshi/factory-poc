@@ -1,12 +1,12 @@
 // The preflight checks, started by preflight.sh once the tools are installed. Prints each check, then asks about each
-// one it can fix: the command's name (default "factory"), the ClickUp token, gh's and claude's logins. Exits 1 if
-// anything still fails.
+// one it can fix: the command's name (default "factory"), the ClickUp token, gh's and claude's logins, and the Claude
+// token the run containers sign in with (kept in factory's .env). Exits 1 if anything still fails.
 //
 //   bun packages/preflight/src/main.ts           checks, then questions
 //   bun packages/preflight/src/main.ts --check   checks only (also when not on a terminal)
 import { loadConfig } from "@factory/core";
 import { aliasStatus, installAlias, PATH_HINT } from "./alias.ts";
-import { CHECKS, type Check, type Outcome, runCheck, saveClickUpToken } from "./checks.ts";
+import { CHECKS, type Check, type Outcome, runCheck, saveClaudeToken, saveClickUpToken } from "./checks.ts";
 import { AMBER, ask, askSecret, BOLD, DIM, GREEN, pick, RED } from "./prompt.ts";
 
 const width = Math.max(...CHECKS.map((c) => c.name.length)) + 2;
@@ -59,7 +59,7 @@ async function fixCredential(c: Check, outcome: Outcome): Promise<Outcome> {
   for (;;) {
     console.log();
     const go = await pick(`${c.name}: ${outcome.detail}.`, [
-      { label: f.kind === "clickup-token" ? "Paste a token" : "Log in", hint: f.kind === "run" ? f.argv.join(" ") : outcome.hint, value: true },
+      { label: f.kind === "run" ? "Log in" : "Paste a token", hint: f.kind === "run" ? f.argv.join(" ") : outcome.hint, value: true },
       { label: "Skip for now", value: false },
     ]);
     if (!go) return outcome;
@@ -70,6 +70,14 @@ async function fixCredential(c: Check, outcome: Outcome): Promise<Outcome> {
         outcome = await saveClickUpToken(token);
       } catch (err) {
         console.log(`\x1b[2K  ${RED(`✗ ${errorText(err)}`)}`);
+        continue;
+      }
+    } else if (f.kind === "claude-token") {
+      console.log(DIM("  Run `claude setup-token` in another terminal and sign in; it prints a token that lasts a year."));
+      try {
+        outcome = saveClaudeToken(await askSecret("Claude token"));
+      } catch (err) {
+        console.log(`  ${RED(`✗ ${errorText(err)}`)}`);
         continue;
       }
     } else {

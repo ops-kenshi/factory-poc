@@ -6,6 +6,7 @@ export * from "./client.ts";
 export * from "./code-version.ts";
 export * from "./config.ts";
 export * from "./emitter.ts";
+export * from "./env-file.ts";
 export * from "./footprints.ts";
 export * from "./knowledge.ts";
 export * from "./repo-input.ts";

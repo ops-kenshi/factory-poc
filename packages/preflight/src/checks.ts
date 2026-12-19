@@ -2,8 +2,20 @@
 // Requirements are installed by preflight.sh; this only reports them. Credentials can be fixed by answering its questions.
 // Add new checks to CHECKS.
 import { cleanToken, connect, readToken, TokenError, storeToken } from "@factory/clickup";
-import { configPath, DEFAULT_PORT, homeDir, loadConfig, type TokenSource, writeConfigFile } from "@factory/core";
+import {
+  CLAUDE_TOKEN_VAR,
+  configPath,
+  DEFAULT_PORT,
+  envFilePath,
+  homeDir,
+  loadConfig,
+  readEnvFile,
+  type TokenSource,
+  writeConfigFile,
+  writeEnvVar,
+} from "@factory/core";
 import { existsSync, mkdirSync } from "node:fs";
+import { resolve } from "node:path";
 import { aliasStatus, binDir, PATH_HINT } from "./alias.ts";
 
 export type Status = "ok" | "fixed" | "fail";
@@ -15,11 +27,12 @@ export interface Outcome {
   hint?: string;
 }
 
-// How preflight can fix a check: run an interactive command in the terminal, ask for the ClickUp token, or ask
-// for the command's name.
+// How preflight can fix a check: run an interactive command in the terminal, ask for the ClickUp or Claude token,
+// or ask for the command's name.
 export type Fix =
   | { kind: "run"; label: string; argv: string[] }
   | { kind: "clickup-token"; label: string }
+  | { kind: "claude-token"; label: string }
   | { kind: "alias"; label: string };
 
 export interface Check {
@@ -72,6 +85,18 @@ export async function saveClickUpToken(raw: string): Promise<Outcome> {
   await storeToken(token);
   writeConfigFile({ tokenSource: "factory-keychain" });
   return fixed(`stored in ${SOURCE_NAME["factory-keychain"]} · sees ${teams.length} workspace(s)`);
+}
+
+// factory's own checkout, where its .env is.
+export const FACTORY_ROOT = resolve(import.meta.dir, "../../..");
+
+// Keeps the token `claude setup-token` printed in factory's .env, for the run containers to sign in with.
+export function saveClaudeToken(raw: string, root = FACTORY_ROOT): Outcome {
+  const token = cleanToken(raw);
+  if (!token) throw new Error("No token given");
+  if (/\s/.test(token)) throw new Error("A token has no spaces in it: paste only the token");
+  writeEnvVar(envFilePath(root), CLAUDE_TOKEN_VAR, token);
+  return fixed(`stored in ${envFilePath(root)} (mode 600)`);
 }
 
 export const CHECKS: Check[] = [
@@ -157,6 +182,18 @@ export const CHECKS: Check[] = [
       const r = await sh(["gh", "api", "user", "--jq", ".login"]);
       if (r.code === 127) return fail("gh not found", INSTALL);
       return r.code === 0 ? ok(`logged in as ${r.out}`) : fail("not logged in", "enter runs gh auth login");
+    },
+  },
+  {
+    id: "claude-token",
+    group: "credentials",
+    name: "Claude token",
+    fix: { kind: "claude-token", label: "paste a token" },
+    run: async () => {
+      const file = envFilePath(FACTORY_ROOT);
+      return readEnvFile(file)[CLAUDE_TOKEN_VAR]
+        ? ok(`${CLAUDE_TOKEN_VAR} in ${file}`)
+        : fail(`no ${CLAUDE_TOKEN_VAR} in ${file}`, "run `claude setup-token` in another terminal, then enter pastes what it prints");
     },
   },
   {

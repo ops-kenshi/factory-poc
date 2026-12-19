@@ -10,7 +10,11 @@ const safe = (s: string) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]
 const AMBER = (s: string) => `\x1b[33m${s}\x1b[39m`;
 
 // `cardName`: a card's name for its id (the daemon's Log has them; the pane shows ids).
-export type FormatOptions = { cardName?: (id: string) => string | null };
+// `markText`: start each line of Claude's own text with TEXT_MARK, so a reader can draw it as Markdown (the TUI's Log).
+export type FormatOptions = { cardName?: (id: string) => string | null; markText?: boolean };
+
+// SGR 10 (the primary font): a no-op to a terminal, so a marked line still prints as it is.
+export const TEXT_MARK = "\x1b[10m";
 
 // Grouping's answer (the StructuredOutput call), as a reader wants it: each work with its cards and why, each card
 // that needs information with the question, each ignored card with the reason.
@@ -48,7 +52,10 @@ export function formatLine(line: string, o: FormatOptions = {}): string | null {
     case "assistant": {
       const out: string[] = [];
       for (const c of j.message?.content ?? []) {
-        if (c.type === "text" && c.text?.trim()) out.push(safe(c.text.trim()));
+        if (c.type === "text" && c.text?.trim()) {
+          const text = safe(c.text.trim());
+          out.push(o.markText ? text.split("\n").map((l) => TEXT_MARK + l).join("\n") : text);
+        }
         if (c.type === "tool_use" && c.name === "StructuredOutput") {
           out.push(groupingAnswer(c.input, o) ?? DIM(`▸ answer ${safe(JSON.stringify(c.input ?? {})).slice(0, 400)}`));
           continue;

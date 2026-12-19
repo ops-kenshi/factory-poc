@@ -50,30 +50,37 @@ export function drawSegs(buf: OptimizedBuffer, segs: Seg[], x: number, y: number
 
 /** Cuts text to `n` cells, ending in `…` when anything was cut. */
 // Word-wraps one line of segments to rows of at most `width` columns, keeping each segment's style. A word longer
-// than a row is split. Spaces at a break are dropped; the line's own leading indent is kept.
-export function wrapSegs(line: Seg[], width: number): Seg[][] {
+// than a row is split. Spaces at a break are dropped; the line's own leading indent is kept. `cont`: what each
+// wrapped row starts with (a list item's indent, a quote's bar), left out when it would take half the row.
+export function wrapSegs(line: Seg[], width: number, cont: Seg[] = []): Seg[][] {
+  const contW = cont.reduce((n, s) => n + Bun.stringWidth(s.text), 0);
+  if (contW * 2 > width) cont = [];
   const rows: Seg[][] = [[]];
   let used = 0;
+  // A wrapped row with nothing on it yet but `cont`.
+  let fresh = false;
   const put = (s: Seg, text: string) => {
     rows.at(-1)!.push({ ...s, text });
     used += Bun.stringWidth(text);
+    fresh = false;
   };
   const newRow = () => {
-    rows.push([]);
-    used = 0;
+    rows.push(cont.map((s) => ({ ...s })));
+    used = cont.length ? contW : 0;
+    fresh = true;
   };
   for (const s of line) {
     for (const part of s.text.split(/(\s+)/)) {
       if (!part) continue;
       const w = Bun.stringWidth(part);
       if (/^\s+$/.test(part)) {
-        if (rows.length > 1 && used === 0) continue;
+        if (fresh) continue;
         if (used + w > width) newRow();
         else put(s, part);
         continue;
       }
       // A word that fits on a row of its own starts one; a longer one is split from where it is.
-      if (used > 0 && used + w > width && w <= width) newRow();
+      if (!fresh && used > 0 && used + w > width && w <= width - (cont.length ? contW : 0)) newRow();
       let rest = part;
       while (Bun.stringWidth(rest) > width - used) {
         let head = "";
@@ -81,7 +88,9 @@ export function wrapSegs(line: Seg[], width: number): Seg[][] {
           if (Bun.stringWidth(head + ch) > width - used) break;
           head += ch;
         }
-        if (!head) {
+        // Not even one character fits: on a row of its own it goes in anyway, so this always ends.
+        if (!head && (fresh || used === 0)) head = [...rest][0]!;
+        else if (!head) {
           newRow();
           continue;
         }
@@ -92,6 +101,7 @@ export function wrapSegs(line: Seg[], width: number): Seg[][] {
       if (rest) put(s, rest);
     }
   }
+  if (fresh && rows.length > 1) rows.pop();
   // A space that fit before a word that didn't is left at a row's end: drop it.
   for (const row of rows) while (row.length > 1 && /^\s+$/.test(row.at(-1)!.text)) row.pop();
   return rows;

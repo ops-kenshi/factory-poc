@@ -4,6 +4,9 @@ export {
   type Seg, seg, dimSeg, boldSeg, plain, styled, width, drawSegs, cut, pill, pillColor, badge, keys, shortDuration, timeCell,
   markSeg, type Mark, marked, wrapSegs,
 } from "./text.ts";
+export { contOf, hang, markdownRows, type MarkdownOptions } from "./markdown.ts";
+export { ansiSegs } from "./ansi.ts";
+export { cells, legend, type Part, splitBar } from "./meter.ts";
 export { Panel, type PanelOptions, type Scrollable } from "./panel.ts";
 export { RowList, type Row, ticker } from "./list.ts";
 export type { HelpRow, HelpSection } from "./modals.ts";

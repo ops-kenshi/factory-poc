@@ -34,12 +34,19 @@ export class Panel {
   tab = 0;
   /** Bottom-right text on the border, such as `3 of 40`. */
   footer = "";
+  /** A list's filter, after the name: `Jobs /test`, with the text cursor while it's typed in. */
+  filter: { text: string; typing: boolean } | null = null;
   private _focused = false;
   private _waiting = false;
   private scrollables: Scrollable[] = [];
   private rules: Renderable[] = [];
   /** Separators inside a child's text (a thread's comments): rows counted from `of`'s top, drawn like rule(). */
   textRules: { of: Renderable; rows: number[] } | null = null;
+  /** A line down the last column of `of` (a sidebar), joined to the rule or border above it (`┬`) and the bottom border
+   * (`┴`). `mark`: a row of `of` (from its top) whose text has the border's colour behind it, as the selected one: half
+   * blocks take it into the left border and the line, so it merges with both. */
+  divider: { of: Renderable; mark: number | null } | null = null;
+  private _region: Renderable | null = null;
 
   constructor(private renderer: CliRenderer, o: PanelOptions) {
     this.name = o.name;
@@ -65,9 +72,20 @@ export class Panel {
     this.restyle();
   }
 
+  /** The part of the panel that has the focus (a log beside a sidebar): outlined in the focus colour while the panel
+   * is focused, the rest of the border dim green. It sits against the right and bottom borders, under a rule (or the
+   * top border) that spans the panel, and right of the left border or of a divider that starts at that rule. */
+  get region() {
+    return this._region;
+  }
+  set region(r: Renderable | null) {
+    this._region = r;
+    this.restyle();
+  }
+
   /** The colour the border is drawn in right now. */
   get color() {
-    return this._waiting ? theme.waiting : this._focused ? theme.focus : theme.border;
+    return this._waiting ? theme.waiting : this._focused ? (this._region ? theme.focusDim : theme.focus) : theme.border;
   }
 
   add(child: Renderable) {
@@ -99,6 +117,11 @@ export class Panel {
     this.node.requestRender();
   }
 
+  // A region is outlined while the panel is focused and nothing in it waits.
+  private outlined() {
+    return !!this._region?.visible && this._focused && !this._waiting;
+  }
+
   private paint(buf: OptimizedBuffer) {
     const { x, y } = this.node;
     const w = this.node.width;
@@ -111,7 +134,12 @@ export class Panel {
     // Title on the left: ` [1]─Name `, tabs on the right: ` One · Two `.
     const title: Seg[] = [{ text: " " }];
     if (this.key) title.push({ text: `[${this.key}]`, fg: color, bold: this._focused }, { text: heavy ? "━" : "─", fg: color });
-    title.push({ text: this.name, bold: true }, { text: " " });
+    title.push({ text: this.name, bold: true });
+    if (this.filter) {
+      title.push({ text: ` /${this.filter.text}`, fg: theme.focus, bold: this.filter.typing });
+      if (this.filter.typing) title.push({ text: "▏", fg: theme.focus });
+    }
+    title.push({ text: " " });
     const tabs: Seg[] = [];
     if (this.tabs.length) {
       tabs.push({ text: " " });
@@ -132,6 +160,41 @@ export class Panel {
     };
     for (const r of this.rules) if (r.visible) join(r.y);
     if (this.textRules?.of.visible) for (const n of this.textRules.rows) join(this.textRules.of.y + n);
+
+    // A sidebar's line, joined above and below, and its selected row merged into the borders.
+    const d = this.divider;
+    if (d?.of.visible && d.of.width > 1) {
+      const col = d.of.x + d.of.width - 1;
+      const top = Math.max(y, d.of.y - 1);
+      const bottom = Math.min(y + h - 1, d.of.y + d.of.height);
+      const line = heavy ? "┃" : "│";
+      for (let row = top + 1; row < bottom; row++) buf.drawText(line, col, row, color);
+      buf.drawText(heavy ? "┳" : "┬", col, top, color);
+      if (bottom === y + h - 1) buf.drawText(heavy ? "┻" : "┴", col, bottom, color);
+      else buf.drawText(line, col, bottom, color);
+      if (d.mark !== null && d.mark >= 0 && d.mark < d.of.height) {
+        buf.drawText("▐", x, d.of.y + d.mark, color, theme.bg);
+        // A focused region's outline keeps the line.
+        if (!this.outlined()) buf.drawText("▌", col, d.of.y + d.mark, color, theme.bg);
+      }
+    }
+
+    // The focused region's outline, in the focus colour.
+    const g = this._region;
+    if (g && this.outlined()) {
+      const left = g.x - 1;
+      const top = g.y - 1;
+      const bottom = y + h - 1;
+      for (let row = top + 1; row < bottom; row++) {
+        buf.drawText("│", left, row, theme.focus);
+        buf.drawText("│", right, row, theme.focus);
+      }
+      for (const row of [top, bottom]) buf.drawText("─".repeat(Math.max(0, right - left - 1)), left + 1, row, theme.focus);
+      buf.drawText(left === x ? (top === y ? "╭" : "├") : "┬", left, top, theme.focus);
+      buf.drawText(top === y ? "╮" : "┤", right, top, theme.focus);
+      buf.drawText(left === x ? "╰" : "┴", left, bottom, theme.focus);
+      buf.drawText("╯", right, bottom, theme.focus);
+    }
 
     // Scroll thumbs on the right border, each beside its own rows.
     for (const s of this.scrollables) {

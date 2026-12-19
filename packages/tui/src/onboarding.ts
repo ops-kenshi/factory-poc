@@ -14,7 +14,7 @@ import {
 } from "@factory/core";
 import { dimSeg, type Modals, plain, type Seg, theme } from "@factory/tui-kit";
 import { basename } from "node:path";
-import { basicsFields, browseFolder, form, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
+import { basicsFields, browseFolder, form, sourceSettings, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
 
 type Step = () => Promise<boolean>;
 
@@ -158,11 +158,8 @@ export async function onboard(m: Modals, client: DaemonClient, o: { cwd: string;
   const pickFolder: Step = async () => {
     const picked = await browseFolder(m, client);
     if (!picked) return false;
-    draft.clickup.teamId = picked.teamId;
-    draft.clickup.folderId = picked.folder.id;
-    draft.clickup.folderName = picked.folder.name;
-    draft.clickup.listIds = [];
-    statuses = await loadStatuses(m, client, picked.folder.id, []);
+    Object.assign(draft.clickup, sourceSettings(picked));
+    statuses = await loadStatuses(m, client, draft.clickup.folderId, draft.clickup.listIds);
     if (!statuses) return false;
     for (const step of STEPS) draft.statuses[step] = statuses.guess[step] ?? null;
     return true;

@@ -21,19 +21,39 @@ export type Field = { label: string; value: () => string; edit: () => Promise<vo
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-// A list of fields. Resolves true on "Continue" (once `check` passes), false on esc.
+// A list of fields. Resolves true on "Continue" (once `check` passes), false on esc. Esc after a field changed asks
+// first whether to keep the change, so a toggle isn't dropped without a word.
 export async function form(
   m: Modals,
   title: string,
   fields: Field[],
   o: { note?: () => Seg[][]; done?: string; check?: () => string | null } = {},
 ): Promise<boolean> {
+  const done = o.done ?? "Continue";
+  const values = () => fields.map((f) => f.value());
+  const before = values();
   let at = 0;
   for (;;) {
     const items: PickItem<number>[] = fields.map((f, i) => ({ label: f.label, hint: f.value() || "—", value: i }));
-    items.push({ label: o.done ?? "Continue", value: -1 });
-    const picked = await m.pick(title, items, { note: o.note?.(), start: at });
-    if (picked === null) return false;
+    items.push({ label: done, value: -1 });
+    let picked = await m.pick(title, items, { note: o.note?.(), start: at });
+    if (picked === null) {
+      const now = values();
+      const changed = fields.filter((_, i) => now[i] !== before[i]).map((f) => f.label);
+      if (!changed.length) return false;
+      const keep = await m.pick(
+        `${done} the changes?`,
+        [
+          { label: done, value: "done" as const, default: true },
+          { label: "Discard them", value: "discard" as const },
+          { label: "Keep editing", value: "edit" as const },
+        ],
+        { note: [[dimSeg(`Changed: ${changed.join(", ")}`)]], tone: "ask" },
+      );
+      if (keep === "discard") return false;
+      if (keep !== "done") continue;
+      picked = -1;
+    }
     if (picked === -1) {
       const problem = o.check?.();
       if (!problem) return true;
@@ -92,9 +112,20 @@ export async function choose<T extends string>(m: Modals, title: string, options
 
 // ---------- ClickUp ----------
 
-// The ClickUp folder, in a tree like lazygit's: workspaces, their spaces (each in its ClickUp colour where it has one),
-// their folders (enter picks one) and each folder's lists under it. The workspace starts open when there's only one.
-export async function browseFolder(m: Modals, client: DaemonClient): Promise<{ teamId: string; folder: SetupFolder } | null> {
+// Where factory reads cards from: a whole folder (every list in it), or one list of it.
+export type ClickUpSource = { teamId: string; folder: SetupFolder; list: SetupNode | null };
+// The settings a picked source sets: one list syncs only that list (clickup.listIds), named after its folder.
+export const sourceSettings = (s: ClickUpSource) => ({
+  teamId: s.teamId,
+  folderId: s.folder.id,
+  folderName: s.list ? `${s.folder.name} › ${s.list.name}` : s.folder.name,
+  listIds: s.list ? [s.list.id] : [],
+});
+
+// The ClickUp folder or list, in a tree like lazygit's: workspaces, their spaces (each in its ClickUp colour where it
+// has one), their folders and each folder's lists under it. Enter on a folder picks all its lists, on a list only that
+// one. The workspace starts open when there's only one.
+export async function browseFolder(m: Modals, client: DaemonClient): Promise<ClickUpSource | null> {
   let teams: SetupNode[];
   try {
     teams = await m.busy("ClickUp", "Loading workspaces…", client.get<SetupNode[]>("/setup/clickup/teams"));
@@ -118,16 +149,22 @@ export async function browseFolder(m: Modals, client: DaemonClient): Promise<{ t
           items: found.map((f) => ({ id: f.id, label: f.name, tag: lists(f.lists.length), pick: true, open: f.lists.length > 0, icon: folderIcon(false), openIcon: folderIcon(true) })),
         };
       }
-      // A folder's lists, to see what's in it (they can't be picked).
+      // A folder's lists: one of them can be picked instead of the whole folder.
       const f = folders.get(path[2]!.id);
-      return { items: (f?.lists ?? []).map((l) => ({ id: l.id, label: l.name, dim: true, icon: listIcon() })) };
+      return { items: (f?.lists ?? []).map((l) => ({ id: l.id, label: l.name, pick: true, icon: listIcon() })) };
     },
     empty: "nothing in here",
+    // `/` finds folders and lists in spaces and folders that aren't open.
+    deepSearch: true,
     where: (path) => (path.length ? path.map((p) => p.label).join(" › ") : "ClickUp"),
   };
-  return m.tree("Which ClickUp folder?", source, {
+  return m.tree("Which ClickUp folder or list?", source, {
     expand: teams.length === 1 ? [[{ id: teams[0]!.id, label: teams[0]!.name }]] : [],
-    pick: (path, item) => ({ teamId: path[0]!.id, folder: folders.get(item.id)! }),
+    pick: (path, item) => {
+      // Under a folder: one of its lists.
+      const folder = path.length === 3 ? folders.get(path[2]!.id)! : folders.get(item.id)!;
+      return { teamId: path[0]!.id, folder, list: path.length === 3 ? (folder.lists.find((l) => l.id === item.id) ?? null) : null };
+    },
   });
 }
 
@@ -299,6 +336,7 @@ export function basicsFields(m: Modals, draft: Settings): Field[] {
       [dimSeg("For agent runs, the worktree setup and the test command. Say, the Node version it needs:")],
       [dimSeg("/opt/homebrew/opt/node@24/bin. Separate with commas.")],
     ]),
+    toggleField("Run generate commands", () => draft.agent.generate, (v) => (draft.agent.generate = v)),
     textField(m, "Commit template", () => draft.agent.commitTemplate, (v) => (draft.agent.commitTemplate = v), {
       note: [[dimSeg("{key} is the card's code, {subject} the commit subject.")]],
       validate: (s) => (s.includes("{subject}") ? null : "It needs {subject}."),
@@ -311,6 +349,7 @@ export function basicsFields(m: Modals, draft: Settings): Field[] {
       { validate: (s) => (Number(s) > 0 ? null : "A number of minutes above 0.") },
     ),
     toggleField("Draft PRs", () => draft.delivery.draftPr, (v) => (draft.delivery.draftPr = v)),
+    toggleField("Group cards by itself", () => draft.triage.autoGroup, (v) => (draft.triage.autoGroup = v)),
     textField(m, "Needs-info tag", () => draft.triage.needsInfoTag, (v) => (draft.triage.needsInfoTag = v.trim()), {
       note: [
         [dimSeg("Put on cards grouping couldn't take for lack of information, with a [factory] comment saying what's missing.")],

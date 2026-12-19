@@ -47,6 +47,9 @@ export interface TreeSource {
   parent?(root: TreeItem[]): TreeItem[] | null;
   // What an empty level says.
   empty?: string;
+  // A filter looks inside closed items too, asking for their levels as it goes: for a small tree (ClickUp's), not a
+  // filesystem.
+  deepSearch?: boolean;
 }
 // A key of the caller's own: resolve with a value, go somewhere, or reload (after a change such as showing hidden).
 export type TreeKey<R> = {
@@ -398,6 +401,7 @@ export class Modals {
       const isItem = (r: Row): r is Extract<Row, { item: TreeItem }> => "item" in r;
       const allRows = (): Row[] => {
         const out: Row[] = [];
+        const deep = !!source.deepSearch && !!filter?.trim();
         const walk = (p: TreeItem[], depth: number) => {
           const l = level(p);
           if (l === "loading") return out.push({ key: `${keyOf(p)}\0…`, depth, note: "loading…" });
@@ -406,7 +410,7 @@ export class Modals {
           for (const it of l.items) {
             const full = [...p, it];
             out.push({ key: keyOf(full), depth, path: p, item: it });
-            if (it.open && expanded.has(keyOf(full))) walk(full, depth + 1);
+            if (it.open && (deep || expanded.has(keyOf(full)))) walk(full, depth + 1);
           }
         };
         const self = source.self?.(root);
@@ -458,7 +462,9 @@ export class Modals {
         const body: Seg[][] = [];
         if (filter !== null) {
           const n = list.filter(isItem).length;
-          body.push([{ text: `/${plain(filter)}`, bold: typing, fg: typing ? undefined : theme.dim }, ...(typing ? [{ text: "▏", fg: theme.focus }] : []), dimSeg(`  ${n} shown`)]);
+          // A deep search still waiting for levels: more may turn up.
+          const more = source.deepSearch && filter.trim() && [...cache.values()].includes("loading") ? " · searching…" : "";
+          body.push([{ text: `/${plain(filter)}`, bold: typing, fg: typing ? undefined : theme.dim }, ...(typing ? [{ text: "▏", fg: theme.focus }] : []), dimSeg(`  ${n} shown${more}`)]);
         }
         for (const [n, r] of list.slice(offset, offset + height).entries()) {
           const on = offset + n === cursor;
@@ -467,7 +473,7 @@ export class Modals {
           if (!isItem(r)) segs = [{ text: `${indent}  ${plain(r.note)}`, fg: r.error ? theme.failure : theme.dim }];
           else {
             const it = r.item;
-            const open = !!it.open && (expanded.has(r.key) || (!!source.self && r.key === keyOf(root)));
+            const open = !!it.open && (expanded.has(r.key) || (!!source.self && r.key === keyOf(root)) || (!!source.deepSearch && !!filter?.trim()));
             const icon = open ? (it.openIcon ?? it.icon) : it.icon;
             segs = [
               { text: indent },

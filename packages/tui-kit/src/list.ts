@@ -3,7 +3,8 @@
 // sideways. Painted by hand on a plain Box, so every cell is ours.
 import { BoxRenderable, type BoxOptions, type CliRenderer, type OptimizedBuffer } from "@opentui/core";
 import type { Scrollable } from "./panel.ts";
-import { cut, drawSegs, plain, type Seg, width } from "./text.ts";
+import { wordHits } from "./fuzzy.ts";
+import { cut, drawSegs, marked, plain, type Seg, width } from "./text.ts";
 import { theme } from "./theme.ts";
 
 export type Row = {
@@ -13,6 +14,8 @@ export type Row = {
   title: string;
   /** Extra segs after the title (a host name, a count), dim unless styled. */
   label?: Seg;
+  /** Pills at the right, just before the mark. Left out when they'd leave the title under 10 cells. */
+  pills?: Seg[];
   mark?: Seg | ((tick: number) => Seg);
   /** A table's row: these in place of the title and label, each cut to its width. The last one gets what's left. */
   cells?: { text: Seg[]; width: number }[];
@@ -60,6 +63,8 @@ export class RowList implements Scrollable {
   private offTick: (() => void) | null = null;
   /** Said when there are no rows: why, and where to look. */
   empty = "";
+  /** Words a filter matched: highlighted in titles and labels. */
+  highlight: string[] = [];
   /** Shows the time column. */
   showTime = true;
   onMove?: (row: Row | undefined) => void;
@@ -170,7 +175,13 @@ export class RowList implements Scrollable {
       // The title comes first: the label gets what's left once the title has its width (or at least half the
       // room), and is cut with `…` to fit.
       const title = plain(r.title).replace(/[\n\t]/g, " ");
-      const room = Math.max(0, markX - 1 - cx);
+      let right = markX - 1;
+      const pillsW = r.pills?.length && !r.cells ? width(r.pills) : 0;
+      if (pillsW && right - pillsW - 1 - cx >= 10) {
+        drawSegs(buf, r.pills!, right - pillsW, row, right, bg);
+        right -= pillsW + 1;
+      }
+      const room = Math.max(0, right - cx);
       const mark = at(r.mark);
       if (mark) drawSegs(buf, [mark], markX, row, markX + 1, bg);
       if (r.cells) {
@@ -184,12 +195,19 @@ export class RowList implements Scrollable {
       const titleW = Bun.stringWidth(title);
       const labelText = r.label ? plain(r.label.text) : "";
       const labelRoom = labelText ? Math.max(0, room - Math.min(titleW, Math.max(10, Math.ceil(room / 2))) - 2) : 0;
-      const label: Seg[] = labelRoom >= 3 ? [{ text: "  " }, { fg: theme.dim, ...r.label, text: cut(labelText, labelRoom) }] : [];
+      const labelCut = cut(labelText, labelRoom);
+      const label: Seg[] = labelRoom >= 3 ? [{ text: "  " }, ...this.marked(labelCut, { fg: theme.dim, ...r.label })] : [];
       const labelW = width(label);
       const titleRoom = Math.max(0, room - labelW);
-      drawSegs(buf, [{ text: this.titleText(title, titleRoom, cur && this._focused) }], cx, row, cx + titleRoom, bg);
-      if (labelW) drawSegs(buf, label, markX - 1 - labelW, row, markX - 1, bg);
+      drawSegs(buf, this.marked(this.titleText(title, titleRoom, cur && this._focused)), cx, row, cx + titleRoom, bg);
+      if (labelW) drawSegs(buf, label, right - labelW, row, right, bg);
     }
+  }
+
+  /** `text` with what `highlight` matches in it marked. */
+  private marked(text: string, style: Omit<Seg, "text"> = {}): Seg[] {
+    const { text: _, ...rest } = style as Seg;
+    return this.highlight.length ? marked(text, wordHits(this.highlight, text), rest) : [{ ...rest, text }];
   }
 
   /** Cut with `…`, or on the focused cursor row scrolled one cell per tick, resting at each end. */

@@ -31,7 +31,7 @@ const KIND: Record<Footprint["kind"], string> = { status: "status", "comment.cre
 const isTag = (k: Footprint["kind"]) => k === "tag.add" || k === "tag.remove";
 const quote = (s: string | null, n = 40) => (s === null ? "—" : `“${s.length > n ? `${s.slice(0, n - 1)}…` : s}”`);
 
-export function mountSnapshots({ renderer, client, parent, session, quit }: ScreenContext): Screen {
+export function mountSnapshots({ renderer, client, parent, session, quit, moved }: ScreenContext): Screen {
   // ---------- layout ----------
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
@@ -188,6 +188,7 @@ export function mountSnapshots({ renderer, client, parent, session, quit }: Scre
     detailP.focused = f === "detail";
     list.focused = f === "footprints";
     renderBar();
+    moved?.(true);
   };
 
   // ---------- data ----------
@@ -407,6 +408,7 @@ export function mountSnapshots({ renderer, client, parent, session, quit }: Scre
   list.onMove = () => {
     renderDetail();
     renderBar();
+    moved?.();
   };
 
   // ---------- start ----------
@@ -478,6 +480,27 @@ export function mountSnapshots({ renderer, client, parent, session, quit }: Scre
       setFocus("footprints");
       list.move(-Infinity);
       void tag();
+    },
+    // Back and forward (history.ts): the row you're on, or the project panel.
+    place: () => {
+      const row = list.selected?.id;
+      const on = focus === "project" ? "project" : `row:${row ?? ""}`;
+      return { key: `${project?.id ?? ""}|${on}`, state: { project: project?.id ?? null, focus, row }, blank: !project || (focus !== "project" && !row) };
+    },
+    restore: async (raw) => {
+      const s = raw as { project: string | null; focus: Focus; row?: string } | null;
+      await loaded.promise;
+      if (!s) return;
+      if (s.project && s.project !== project?.id) {
+        session.projectId = s.project;
+        await load();
+      }
+      if (s.row) list.select(s.row);
+      setFocus(s.focus);
+    },
+    say: (text) => {
+      note = text;
+      renderBar();
     },
     // The project may have been switched, or the first one added, in another screen.
     shown: () => {

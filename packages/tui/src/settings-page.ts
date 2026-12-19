@@ -2,7 +2,7 @@
 // (PATCH) when you pick "Save"; esc leaves it unchanged.
 import { type DaemonClient, type Project, type Settings, type SettingsSection, type SetupStatuses, STEPS } from "@factory/core";
 import { dimSeg, type Modals, type PickDetail, plain, theme } from "@factory/tui-kit";
-import { basicsFields, browseFolder, fieldRows, form, knowledgeFields, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
+import { basicsFields, browseFolder, fieldRows, sourceSettings, form, knowledgeFields, loadStatuses, modelFields, statusFields, worktreeFields } from "./fields.ts";
 
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
@@ -33,7 +33,7 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
     const c = current;
     // What each row holds, shown in the box under the list as its form lists it: enter edits it in that box.
     const detail: Record<Row, PickDetail["rows"]> = {
-      clickup: [[{ text: `  ${"Folder".padEnd(16)}` }, dimSeg(`  ${plain(c.clickup.folderName || c.clickup.folderId || "—")}`)], [], [dimSeg("  Enter browses ClickUp for another folder, then its statuses.")]],
+      clickup: [[{ text: `  ${"Folder".padEnd(16)}` }, dimSeg(`  ${plain(c.clickup.folderName || c.clickup.folderId || "—")}`)], [], [dimSeg("  Enter browses ClickUp for another folder or one of its lists, then its statuses.")]],
       statuses: fieldRows(statusFields(m, c, NO_STATUSES).fields, "Save"),
       worktree: fieldRows(worktreeFields(m, c, client, () => project.repoPath), "Save"),
       models: fieldRows(modelFields(m, c), "Save"),
@@ -64,13 +64,13 @@ export async function editSettings(m: Modals, client: DaemonClient, project: Pro
       case "clickup": {
         const folder = await browseFolder(m, client);
         if (!folder) break;
-        draft.clickup = { ...draft.clickup, teamId: folder.teamId, folderId: folder.folder.id, folderName: folder.folder.name, listIds: [] };
-        const s = await loadStatuses(m, client, folder.folder.id, []);
+        draft.clickup = { ...draft.clickup, ...sourceSettings(folder) };
+        const s = await loadStatuses(m, client, draft.clickup.folderId, draft.clickup.listIds);
         if (!s) break;
         for (const step of STEPS) draft.statuses[step] = s.statuses.some((x) => x.status === draft.statuses[step]) ? draft.statuses[step] : (s.guess[step] ?? null);
         draft.triage.statuses = draft.triage.statuses.filter((t) => s.statuses.some((x) => x.status === t));
         const f = statusFields(m, draft, s);
-        if (await form(m, `Statuses · ${folder.folder.name}`, f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["clickup", "statuses", "triage"]);
+        if (await form(m, `Statuses · ${draft.clickup.folderName}`, f.fields, { note: f.note, check: f.check, done: "Save" })) await save(draft, ["clickup", "statuses", "triage"]);
         break;
       }
       case "statuses":

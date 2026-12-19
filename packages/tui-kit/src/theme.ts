@@ -40,6 +40,8 @@ export type Theme = {
   blue: RGBA;
   lime: RGBA;
   black: RGBA;
+  /** A split bar's parts (meter.ts), in order: told apart by hue, not state. The one place colour isn't a state. */
+  series: RGBA[];
   /** The pill's rounded ends need a Nerd Font. Off on Windows until it's verified there (docs/tui-theme.md). */
   nerdFont: boolean;
 };
@@ -69,6 +71,7 @@ function build(fgRgb: RGBA, bgRgb: RGBA): Theme {
     blue: hex("#3b82f6"),
     lime: hex("#a3e635"),
     black: hex("#000000"),
+    series: ["#3b82f6", "#e3b341", "#a371f7", "#22b8cf", "#db61a2", "#4ebf71", "#ff8c00", "#8b949e"].map(hex),
     nerdFont: process.platform !== "win32",
   };
 }

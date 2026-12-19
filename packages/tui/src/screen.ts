@@ -9,11 +9,14 @@
 //   keys                                  [ project · synced 2m ago ]
 //
 // Both lists are live: they reload on the daemon's events (SSE).
-import { attachArgv, listSessions } from "@factory/agent";
+import { attachArgv, listSessions, TEXT_MARK } from "@factory/agent";
 import {
   type Artifact,
+  attachmentKey,
+  blockersOf,
   type Card,
   type CardComment,
+  type CardDetail,
   type CommentLine,
   type FactoryEvent,
   type AllowChoice,
@@ -22,6 +25,7 @@ import {
   AGENT_JOB_TYPES,
   KNOWLEDGE_JOB_TYPES,
   type Run,
+  type RunLearned,
   type RunPrompt,
   type Settings,
   type Stage,
@@ -36,11 +40,15 @@ import {
 import {
   Bar,
   cellSize,
+  contOf,
+  cut,
   decodeImage,
   dimSeg,
   fitImage,
   type ActionId,
   keymap,
+  Keys,
+  queryWords,
   rowsOf,
   askFullKeys,
   allowPassthrough,
@@ -50,6 +58,8 @@ import {
   kittyTerminal,
   sessionWriter,
   keys,
+  markdownRows,
+  ansiSegs,
   markSeg,
   Modals,
   Panel,
@@ -63,22 +73,34 @@ import {
   styled,
   theme,
   tildify,
+  ticker,
   timeCell,
+  width as segsWidth,
   wrapSegs,
 } from "@factory/tui-kit";
-import { BoxRenderable, type KeyEvent, type NativeImage, TextRenderable } from "@opentui/core";
+import { BoxRenderable, type KeyEvent, type NativeImage, type RGBA, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
-import { jobName, jobTitle as jobTitleOf, ongoing } from "./jobs.ts";
+import { jobColor, jobMoney, workMoney } from "./costs.ts";
+import { jobName, jobTitle as jobTitleOf, ongoing, sessionLabel } from "./jobs.ts";
 import { onboard } from "./onboarding.ts";
+import { type Phase, phasesOf, runTime, runTimes, timesByType } from "./phases.ts";
 import { editSettings } from "./settings-page.ts";
 import type { Screen, ScreenContext, Target } from "./shell.ts";
 
 type Focus = "project" | "jobs" | "works" | "cards" | "detail";
+type Section = "jobs" | "works" | "cards";
+const sectionOf = (f: Focus): Section | null => (f === "jobs" || f === "works" || f === "cards" ? f : null);
+// What a work's or job's References row goes to: a card, work or job in its panel, or a PR in the browser.
+type Ref = { kind: "card" | "work" | "job"; id: string } | { kind: "pr"; url: string };
+// A References row: what it is (dim), its title, a dim label and a mark, like a list's row.
+type RefItem = { ref: Ref; kind: string; title: string; label?: string; mark?: Row["mark"]; /** Before the title (dim then). */ pill?: { label: string; color: RGBA } };
 // A run with what its end reported (grouping's counts, a stage's commit…).
 type RunView = Run & { summary?: Record<string, unknown> };
 type JobView = Job & { runs: RunView[] };
 type WorkView = { work: Work; jobs: JobView[]; artifacts: (Omit<Artifact, "content"> & { size: number })[] };
-const WORK_TABS_DETAIL = ["Overview", "Log", "Plan"];
+const WORK_TABS_DETAIL = ["Overview", "Phases", "Plan"];
+// The Phases tab's sidebar: its width, the rule on its right included.
+const PHASES_W = 22;
 const JOB_TABS_DETAIL = ["Overview", "Log"];
 // A Claude job's: also what it was given.
 const CLAUDE_JOB_TABS_DETAIL = ["Overview", "Log", "Prompt"];
@@ -161,15 +183,18 @@ function jobResult(j: JobView): string | null {
 const jobLabel = (j: JobView) => jobResult(j) ?? (j.state === "leased" || j.state === "succeeded" ? "" : JOB_STATE[j.state]);
 
 // ✓ Planning 4m ─ / Development 3m ─ · Testing ─ · Delivery
-function stageStrip(stages: Stage[]): Seg[] {
+// `times`: how long each stage's runs took, its retries added (timesByType); without them, the stage's own last start
+// to end.
+function stageStrip(stages: Stage[], times?: Record<string, number>): Seg[] {
   const out: Seg[] = [];
   stages.forEach((s, i) => {
     if (i > 0) out.push(dimSeg(" ─ "));
     const name = s.name[0]!.toUpperCase() + s.name.slice(1);
-    const took = s.startedAt ? shortDuration((s.finishedAt ?? Date.now()) - s.startedAt) : "";
+    const ms = times?.[s.name] ?? (s.startedAt ? (s.finishedAt ?? Date.now()) - s.startedAt : null);
+    const took = s.startedAt && ms !== null ? runTime(ms) : "";
     if (s.state === "passed") out.push({ text: "✓ ", fg: theme.focus, bold: true }, { text: name }, dimSeg(took ? ` ${took}` : ""));
     else if (s.state === "running") out.push(markSeg("running", Math.floor(Date.now() / 150)), { text: ` ${name}`, bold: true }, dimSeg(` ${took}`));
-    else if (s.state === "failed") out.push({ text: "✗ ", fg: theme.failure, bold: true }, { text: name, fg: theme.failure });
+    else if (s.state === "failed") out.push({ text: "✗ ", fg: theme.failure, bold: true }, { text: name, fg: theme.failure }, dimSeg(took ? ` ${took}` : ""));
     else out.push(dimSeg(`· ${name}`));
   });
   return out;
@@ -239,7 +264,7 @@ function cardMark(step: Step | null): Row["mark"] {
   }
 }
 
-export function mountScreen({ renderer, client, config, parent, session, cwd, quit }: ScreenContext): Screen {
+export function mountScreen({ renderer, client, config, parent, session, cwd, quit, moved: onMoved, travel }: ScreenContext): Screen {
   // ---------- layout ----------
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
@@ -270,9 +295,18 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   const detailP = new Panel(renderer, { name: "Card", key: "0", tabs: ["Overview"], box: { flexGrow: 1, flexBasis: 0, minWidth: 0 } });
   const header = new TextRenderable(renderer, { content: "", flexShrink: 0, paddingX: 1, wrapMode: "none" });
   const details = new TextRenderable(renderer, { content: "", flexGrow: 1, paddingX: 1, wrapMode: "word" });
+  // A work's Phases tab: its phases in a sidebar on the left of the log (shown only there).
+  const detailRow = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1, minHeight: 0 });
+  // Its last column is the line the panel draws (Panel.divider), joined to the rule above and the bottom border.
+  const phaseSide = new BoxRenderable(renderer, { width: PHASES_W, flexShrink: 0, paddingRight: 1, visible: false });
+  const phaseList = new TextRenderable(renderer, { content: "", flexGrow: 1, wrapMode: "none" });
+  phaseSide.add(phaseList);
+  detailRow.add(phaseSide);
+  detailRow.add(details);
   detailP.add(header);
   detailP.add(detailP.rule());
-  detailP.add(details);
+  detailP.add(detailRow);
+  detailP.divider = { of: phaseSide, mark: null };
   // Comments' pictures, in the rows renderComments leaves for them: as Kitty placeholders (text) where the terminal
   // does Kitty graphics, as cards does, which also works inside tmux; else drawn by OpenTUI over those rows (Sixel or
   // half cells). FACTORY_IMAGES=kitty or =opentui picks one.
@@ -298,9 +332,16 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   let jobs: JobView[] = [];
   // What the detail panel shows: the last list moved in.
   let detailOf: "card" | "work" | "job" = "card";
-  // The selected work's jobs and artifacts, and what its Log and Plan tabs show.
+  // The selected work's jobs and artifacts, and what its Phases and Plan tabs show.
   let workView: WorkView | null = null;
+  // The Phases tab: the run selected (j/k in the detail), whether it follows the newest one (until you move), and
+  // the log shown, by run.
+  let phaseAt: string | null = null;
+  let phaseFollow = true;
+  // The log has the focus (enter or l from the sidebar; h or esc go back): j/k, ctrl+d/u and gg/G scroll it.
+  let logFocus = false;
   let logLines: string[] = [];
+  let logOf: string | null = null;
   let planText = "";
   // A work just acted on (go, cancel, retry): the list follows it to its new tab until you move yourself.
   let followWork: string | null = null;
@@ -310,15 +351,29 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   let note = "";
   let focus: Focus = "cards";
   let lastLeft: Exclude<Focus, "detail"> = "cards";
+  // Each list's `/` filter (null: none), kept while you're in other panels, and the list it's being typed in.
+  const filters: Record<Section, string | null> = { jobs: null, works: null, cards: null };
+  let typing: Section | null = null;
   // The selected job's Log tab.
   let jobLog: string[] = [];
   // The selected job's last run's prompt (its Prompt tab), by run: it doesn't change.
   let jobPrompt: { runId: string; got: RunPrompt } | { runId: string; error: string } | null = null;
-  // Cards' comments, read when a card is selected (like cards: browsing a card gets its count), kept per card until
-  // it changes (its dateUpdated) or the Comments tab is opened again. `scroll`: the first row shown.
+  // What a learn run changed and confirmed, by run; asked again after a while, since you may approve a proposal.
+  const learned = new Map<string, { at: number; got: RunLearned } | { at: number; error: string }>();
+  const learning = new Set<string>();
+  // Cards' comments and details (description, fields, subtasks), read when a card is selected (like cards: browsing a
+  // card gets its count), kept per card until it changes (its dateUpdated) or the Comments tab is opened again.
   const comments = new Map<string, { at: number; list: CardComment[] } | { at: number; error: string }>();
-  const loadingComments = new Set<string>();
-  let commentTimer: ReturnType<typeof setTimeout> | null = null;
+  const cardDetails = new Map<string, { at: number; got: CardDetail } | { at: number; error: string }>();
+  const loadingCards = new Set<string>();
+  let cardTimer: ReturnType<typeof setTimeout> | null = null;
+  // The selected work's or job's References (Overview): the rows, which one the cursor is on (j/k in the detail), and
+  // whose they are (the cursor goes back to the first for another). `revealRef`: scroll it into view on the next draw.
+  let refs: Ref[] = [];
+  let refAt = 0;
+  let refsOf = "";
+  let revealRef = false;
+  const refLines = new WeakMap<Seg[], number>();
   // Comments' pictures, by `${card}:${key}`: decoded, or why not (downloaded through the daemon).
   const pictures = new Map<string, { image: NativeImage } | { error: string } | "loading">();
   // The pictures the comments being drawn place (slot id → image and size), for setDetails.
@@ -326,6 +381,11 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   // Where the detail panel's text is scrolled to (J/K, or j/k in it): its first row, or null for where it starts by
   // itself (the top; the end for a log, which follows new output).
   let detailScroll: number | null = null;
+  // Back and forward (history.ts): while `holding`, the moves a jump makes on its way are one step, told after it.
+  let holding = 0;
+  const moved = (jump = false) => {
+    if (!holding) onMoved?.(jump);
+  };
   let detailFirst = 0;
   let detailMax = 0;
   const follow = new AbortController();
@@ -344,9 +404,30 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   const grouping = () => jobs.find((j) => j.type === "work-creation");
 
   // ---------- drawing ----------
+  // What a section's filter keeps: those with every word in `text`, in any order and any case.
+  const kept = <T,>(s: Section, list: T[], text: (x: T) => string): T[] => {
+    const words = queryWords(filters[s] ?? "");
+    if (!words.length) return list;
+    return list.filter((x) => {
+      const t = text(x).toLowerCase();
+      return words.every((w) => t.includes(w));
+    });
+  };
+  // The filter after the panel's name (`Jobs /test`), its words marked in the rows.
+  const showFilter = (s: Section, p: Panel, l: RowList) => {
+    const f = filters[s];
+    p.filter = f === null ? null : { text: plain(f), typing: typing === s };
+    l.highlight = queryWords(f ?? "");
+  };
+  const unmatched = (s: Section) => `Nothing matches /${plain(filters[s] ?? "")}.`;
+
   const renderCards = () => {
-    const list = shownCards().sort((a, b) => b.dateUpdated - a.dateUpdated);
-    cards.empty = !project
+    showFilter("cards", cardsP, cards);
+    const all = shownCards().sort((a, b) => b.dateUpdated - a.dateUpdated);
+    const list = kept("cards", all, (c) => `${c.customId ?? ""} ${c.name} ${c.status} ${c.workNumber ? `WO-${c.workNumber}` : ""}`);
+    cards.empty = all.length && !list.length
+      ? unmatched("cards")
+      : !project
       ? "No project yet."
       : cardsP.tab === 0
         ? intake().length
@@ -366,7 +447,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         mark: c.triage === "needs_human" ? markSeg("waiting") : cardMark(stepOf(settings, c.status)),
       })),
     );
-    cardsP.footer = list.length ? `${list.length} card${list.length === 1 ? "" : "s"}` : "";
+    cardsP.footer = list.length < all.length ? `${list.length} of ${all.length}` : list.length ? `${list.length} card${list.length === 1 ? "" : "s"}` : "";
     renderDetail();
   };
 
@@ -376,17 +457,23 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       const at = WORK_TABS.findIndex((t) => t.statuses.includes(followed.status));
       if (at >= 0 && at !== worksP.tab) worksP.setTab(at);
     }
+    showFilter("works", worksP, works);
     const tab = WORK_TABS[worksP.tab]!;
-    const list = allWorks.filter((w) => tab.statuses.includes(w.status));
+    const inTab = allWorks.filter((w) => tab.statuses.includes(w.status));
     // Pending: what to do first on top (grouping numbers works in that order). The other tabs: newest first.
-    if (worksP.tab === 0) list.sort((a, b) => a.number - b.number);
+    if (worksP.tab === 0) inTab.sort((a, b) => a.number - b.number);
+    const list = kept("works", inTab, (w) => `WO-${w.number} ${w.title} ${w.status}`);
     const g = grouping();
-    works.empty = !project
+    works.empty = inTab.length && !list.length
+      ? unmatched("works")
+      : !project
       ? "No project yet."
       : g && (g.state === "leased" || g.state === "queued")
         ? "Grouping ready-for-ai cards into works…"
         : worksP.tab === 0
-          ? `No pending works. Ready-for-ai cards are grouped after each sync; ${keymap.say("factory.regroup")} regroups.`
+          ? settings && !settings.triage.autoGroup
+            ? `No pending works. Automatic grouping is off (${keymap.say("factory.auto-group")}); ${keymap.say("factory.regroup")} groups the cards.`
+            : `No pending works. Ready-for-ai cards are grouped after each sync; ${keymap.say("factory.regroup")} regroups.`
           : `No ${tab.name.toLowerCase()} works.`;
     works.setRows(
       list.map((w) => ({
@@ -397,7 +484,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         mark: workMark(w.status),
       })),
     );
-    worksP.footer = list.length ? `${list.length} of ${allWorks.length}` : "";
+    worksP.footer = list.length < inTab.length ? `${list.length} of ${inTab.length}` : list.length ? `${list.length} of ${allWorks.length}` : "";
     if (followed) {
       detailOf = "work";
       works.select(followed.id);
@@ -406,12 +493,20 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
 
   const workNumber = (id: string | null) => (id ? allWorks.find((w) => w.id === id)?.number : undefined);
   const jobTitle = (j: JobView) => jobTitleOf(j, workNumber(j.workId));
+  // Which Claude conversation a run had (docs/WORK_ORDERS.md "Sessions"): a new one, or an earlier run's, continued
+  // or copied.
+  const sessionSegs = (run: RunView): Seg[] => {
+    const { lead, name } = sessionLabel(run, jobs);
+    return name ? [{ text: lead }, { text: name, bold: true }] : [{ text: lead }];
+  };
 
   const renderJobs = () => {
     const open = focus === "jobs";
     const pending = jobsP.tab === 0;
-    const list = jobs.filter((j) => ongoing(j) === pending);
-    jobList.empty = !project ? "No project yet." : pending ? "Nothing pending." : "No finished jobs yet.";
+    showFilter("jobs", jobsP, jobList);
+    const inTab = jobs.filter((j) => ongoing(j) === pending);
+    const list = kept("jobs", inTab, (j) => `${jobTitle(j)} ${jobLabel(j)}`);
+    jobList.empty = inTab.length && !list.length ? unmatched("jobs") : !project ? "No project yet." : pending ? "Nothing pending." : "No finished jobs yet.";
     jobList.setRows(
       list.map((j) => {
         const run = lastRunOf(j);
@@ -429,11 +524,78 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         };
       }),
     );
-    jobsP.footer = list.length ? `${list.length} ${pending ? "pending" : "recent"}` : "";
+    jobsP.footer = list.length < inTab.length ? `${list.length} of ${inTab.length}` : list.length ? `${list.length} ${pending ? "pending" : "recent"}` : "";
     if (!open) jobsP.node.height = Math.max(1, Math.min(list.length, JOBS_COMPACT)) + 2;
   };
 
   const selectedJob = () => jobs.find((j) => j.id === jobList.selected?.id) ?? null;
+
+  // A References row for a card: its code and name, its part of the work or its status, its mark as in Cards.
+  const cardRef = (id: string, part?: string | null): RefItem => {
+    const c = cardById(id);
+    return {
+      ref: { kind: "card", id },
+      kind: "card",
+      title: c ? (c.customId ? `${c.customId} ${c.name}` : c.name) : id,
+      label: part ? `part: ${part}` : c?.status,
+      mark: c ? (c.triage === "needs_human" ? markSeg("waiting") : cardMark(stepOf(settings, c.status))) : undefined,
+    };
+  };
+
+  // The works a work builds on (docs/WORK_ORDERS.md "Blockers"), as References rows: how each stands as the label.
+  const blockerItems = (w: Work | undefined): RefItem[] =>
+    w
+      ? blockersOf(w, allWorks).map((b) => ({
+          ref: { kind: "work", id: b.work.id },
+          kind: "work",
+          title: `WO-${b.work.number} ${b.work.title}`,
+          label: b.state,
+          mark: b.state === "waiting" ? markSeg("waiting") : workMark(b.work.status),
+        }))
+      : [];
+
+  // The Blockers and References sections of `of` (a work, job or card): a row each, as a list's, cut to the panel's
+  // width, Blockers first when there are any. j/k in the detail move between them all, enter goes to one.
+  const referenceLines = (of: string, items: RefItem[], blockers: RefItem[] = []): Seg[][] => {
+    if (of !== refsOf) {
+      refsOf = of;
+      refAt = 0;
+    }
+    const all = [...blockers, ...items];
+    refs = all.map((i) => i.ref);
+    refAt = Math.max(0, Math.min(refAt, refs.length - 1));
+    const w = detailWidth();
+    const tick = Math.floor(Date.now() / 150);
+    const lines: Seg[][] = [];
+    // Every pill as wide as the widest, its label centred (an odd space goes on the right).
+    const pillW = Math.max(0, ...all.map((it) => (it.pill ? Bun.stringWidth(it.pill.label) : 0)));
+    const centred = (label: string) => {
+      const room = pillW - Bun.stringWidth(label);
+      return " ".repeat(Math.floor(room / 2)) + label + " ".repeat(Math.ceil(room / 2));
+    };
+    all.forEach((it, i) => {
+      if (i === 0 && blockers.length) lines.push([dimSeg("Blockers")]);
+      if (i === blockers.length) lines.push(...(blockers.length ? [[]] : []), [dimSeg("References")]);
+      const mark = typeof it.mark === "function" ? it.mark(tick) : it.mark;
+      const label = it.label ? cut(plain(it.label), 24) : "";
+      const right: Seg[] = [...(label ? [dimSeg(` ${label}`)] : []), ...(mark ? [{ text: " " }, mark] : [])];
+      // A job's phase as a pill, in its colour in the cost bar.
+      const lead: Seg[] = it.pill ? [...pill(centred(it.pill.label), it.pill.color), { text: " " }] : [];
+      const room = Math.max(4, w - 8 - segsWidth(right) - segsWidth(lead));
+      const title = cut(plain(it.title), room);
+      const line: Seg[] = [{ text: "  " }, dimSeg(it.kind.padEnd(6)), ...lead, it.pill ? dimSeg(title) : { text: title }, { text: " ".repeat(Math.max(0, room - Bun.stringWidth(title))) }, ...right];
+      refLines.set(line, i);
+      lines.push(line);
+    });
+    return lines;
+  };
+
+  // The cards a job names without a work (grouping's, the needs-info comments').
+  const payloadCards = (j: Job): string[] => {
+    const list = Array.isArray(j.payload.cards) ? (j.payload.cards as unknown[]) : [];
+    const ids = list.map((c) => (c && typeof c === "object" && typeof (c as { id?: unknown }).id === "string" ? (c as { id: string }).id : null));
+    return [...new Set(ids.filter((id): id is string => !!id))];
+  };
 
   const renderJob = (j: JobView) => {
     detailP.name = "Job";
@@ -449,10 +611,10 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     if (detailP.tab === 2) return renderJobPrompt(j);
     if (detailP.tab === 1) {
       header.content = styled([{ text: plain(jobTitle(j)), bold: true }, dimSeg(`  ${run ? `attempt ${run.attempt} · ${run.outcome}` : "no runs yet"}`)]);
-      setDetails(
-        jobLog.length ? jobLog.map((l) => [{ text: plain(l) }]) : [[dimSeg(claude ? "No output yet." : "This job runs in the daemon: it has no Claude output.")]],
-        { tail: true },
-      );
+      const log = jobLog.length ? logRows(jobLog) : [[dimSeg(claude ? "No output yet." : "This job runs in the daemon: it has no Claude output.")]];
+      // A learn job's log ends with what it learned.
+      if (j.type === "learn" && run && run.outcome !== "running") log.push([], ...learnedLines(run.id));
+      setDetails(log, { tail: true });
       return;
     }
     header.content = styled([
@@ -463,13 +625,23 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     ]);
     const row = (k: string, v: Seg[]): Seg[] => [dimSeg(k.padEnd(12)), ...v];
     const lines: Seg[][] = [];
-    const n = workNumber(j.workId);
-    if (n) lines.push(row("Work", [{ text: plain(`WO-${n} ${allWorks.find((w) => w.id === j.workId)?.title ?? ""}`) }]));
     const result = jobResult(j);
     if (result) lines.push(row("Result", [{ text: result, bold: true }]));
     lines.push(row("Kind", [{ text: claude ? "Claude session" : "in the daemon" }]));
     if (run?.model) lines.push(row("Model", [{ text: plain(run.model) }]));
+    if (claude && run) lines.push(row("Session", sessionSegs(run)));
+    // What it cost, against its work's budget (finished or not).
+    const owner = j.workId ? allWorks.find((x) => x.id === j.workId) : undefined;
+    const money = jobMoney({ job: j, work: owner, workJobs: owner ? jobs.filter((x) => x.workId === owner.id) : [], width: detailWidth() });
+    if (money.length) lines.push([], ...money);
     if (j.lastError) lines.push([], [{ text: j.state === "waiting" ? "Failed, trying again soon:" : "Last error:", fg: j.state === "failed" ? theme.failure : theme.waiting }], [dimSeg(plain(j.lastError.split("\n")[0]!.slice(0, 300)))]);
+    if (j.type === "learn" && run && run.outcome !== "running") lines.push([], ...learnedLines(run.id));
+    // Its work and the work's cards, else the cards it was given.
+    const jw = j.workId ? allWorks.find((x) => x.id === j.workId) : undefined;
+    const items: RefItem[] = jw
+      ? [{ ref: { kind: "work", id: jw.id }, kind: "work", title: `WO-${jw.number} ${jw.title}`, label: jw.status, mark: workMark(jw.status) }, ...jw.cards.map((wc) => cardRef(wc.cardId, wc.part))]
+      : payloadCards(j).map((id) => cardRef(id));
+    if (items.length) lines.push([], ...referenceLines(`job:${j.id}`, items, blockerItems(jw)));
     if (j.runs.length) {
       lines.push([], [dimSeg("Runs")]);
       for (const r of [...j.runs].sort((a, b) => a.attempt - b.attempt)) {
@@ -488,6 +660,22 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     setDetails(lines);
   };
 
+  // A Log as rows: Claude's own text (its lines marked TEXT_MARK) drawn as Markdown, as a description is; the rest in
+  // the colours its pane shows.
+  const logRows = (lines: string[]): Seg[][] => {
+    const out: Seg[][] = [];
+    for (let i = 0; i < lines.length; ) {
+      if (!lines[i]!.startsWith(TEXT_MARK)) {
+        out.push(ansiSegs(lines[i++]!).map((s) => ({ ...s, text: plain(s.text) })));
+        continue;
+      }
+      const text: string[] = [];
+      while (i < lines.length && lines[i]!.startsWith(TEXT_MARK)) text.push(lines[i++]!.slice(TEXT_MARK.length));
+      out.push(...markdownRows(text.join("\n"), { width: detailWidth() }));
+    }
+    return out;
+  };
+
   // What Claude was given: the prompt, then (under a rule) the system prompt, as written for its last run.
   const renderJobPrompt = (j: JobView) => {
     const run = lastRunOf(j);
@@ -496,16 +684,122 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     const got = jobPrompt?.runId === run.id ? jobPrompt : null;
     if (!got) return setDetails([[dimSeg("Loading the prompt…")]]);
     if ("error" in got) return setDetails([[{ text: plain(`Prompt unavailable: ${got.error}`), fg: theme.failure }]]);
+    // Each is markdown: drawn as a description is.
     const section = (title: string, text: string | null): Seg[][] => [
-      [{ text: title, bold: true }],
-      ...(text?.trim() ? text.replace(/\s+$/, "").split("\n").map((l) => (l ? [{ text: plain(l) }] : [])) : [[dimSeg("none")]]),
+      [{ text: title, bold: true, fg: theme.focus }],
+      [],
+      ...(text?.trim() ? markdownRows(text, { width: detailWidth() }) : [[dimSeg("none")]]),
     ];
     setDetails([...section("Prompt", got.got.prompt), [{ text: RULE }], ...section("System prompt", got.got.system)]);
   };
 
+  // The work's newest run (its knowledge jobs' left out): what `a` attaches to.
   const lastRun = () => {
     const runs = (workView?.jobs ?? []).filter((j) => !KNOWLEDGE_JOB_TYPES.includes(j.type)).flatMap((j) => j.runs.map((r) => ({ ...r, type: j.type })));
     return runs.sort((a, b) => b.startedAt - a.startedAt)[0] ?? null;
+  };
+
+  // ---------- phases ----------
+  // The selected work's phases (phases.ts), as last drawn: the spinner redraws them.
+  let shownPhases: Phase[] = [];
+  const workPhases = (w: Work): Phase[] => phasesOf(w, workView?.work.id === w.id ? workView.jobs : []);
+  // The phase selected: phaseAt, else (or while following) the newest that has started.
+  const selectedPhase = (list: Phase[]): Phase | null => {
+    const started = list.filter((p) => p.runId);
+    if (phaseFollow || !started.some((p) => p.runId === phaseAt)) phaseAt = started.at(-1)?.runId ?? null;
+    return started.find((p) => p.runId === phaseAt) ?? null;
+  };
+  const phaseMark = (p: Phase): Seg => (p.state === "future" ? { text: "○", fg: theme.dim } : markSeg(p.state, ticker.n));
+  // The sidebar: each phase's mark and name, a future one dim. The selected one is black on the border's colour, edge to
+  // edge, merged into the border and the line (Panel.divider), as the palette's active filter is.
+  const drawPhaseList = () => {
+    const room = PHASES_W - 1;
+    let mark: number | null = null;
+    const rows = shownPhases.map((p, i): Seg[] => {
+      const name = cut(p.label, room - 4);
+      if (p.runId === null || p.runId !== phaseAt) return [{ text: " " }, phaseMark(p), { text: " " }, p.state === "future" ? dimSeg(name) : { text: name }];
+      mark = i;
+      const bg = detailP.color;
+      const text = ` ${phaseMark(p).text} ${name}`;
+      return [{ text: text + " ".repeat(Math.max(0, room - Bun.stringWidth(text))), fg: theme.black, bg, bold: true }];
+    });
+    detailP.divider = { of: phaseSide, mark };
+    phaseList.content = styled(...(rows.length ? rows : [[dimSeg(" none yet")]]));
+  };
+  // A work's Phases tab: the sidebar, then the selected phase's log (followed while it runs).
+  const renderPhases = (w: Work) => {
+    shownPhases = workPhases(w);
+    const p = selectedPhase(shownPhases);
+    phaseSide.visible = true;
+    drawPhaseList();
+    const job = p ? workView?.jobs.find((j) => j.id === p.jobId) : undefined;
+    const run = p ? job?.runs.find((r) => r.id === p.runId) : undefined;
+    // A lost run that never ended has no time.
+    const took = run?.finishedAt ? timeCell("finished", run.finishedAt - run.startedAt) : run?.outcome === "running" ? timeCell("running", Date.now() - run.startedAt) : null;
+    header.content = styled([
+      { text: plain(`WO-${w.number} ${w.title}`), bold: true },
+      dimSeg(p ? `  ${p.label} · attempt ${p.attempt}  ` : "  nothing has run yet"),
+      ...(took ? [took] : []),
+      ...(run?.costUsd ? [dimSeg(` · $${run.costUsd.toFixed(3)}`)] : []),
+    ]);
+    if (!p || !job || !run) {
+      const hint = w.status === "pending" ? `${keymap.say("factory.go")} starts it.` : `${keymap.say("factory.attach")} attaches to the running stage.`;
+      return setDetails([[dimSeg(`No output yet. ${hint}`)]]);
+    }
+    const lines: Seg[][] = logOf !== run.id ? [[dimSeg("Loading…")]] : logLines.length ? logRows(logLines) : [];
+    if (logOf === run.id && !logLines.length) {
+      lines.push([dimSeg(run.tmuxSession ? "No output yet." : `${p.label} runs in the daemon: it has no Claude output.`)]);
+      const result = jobResult(job);
+      if (result && run.outcome === "succeeded") lines.push([{ text: plain(result) }]);
+    }
+    const error = run.error ?? (run.outcome === "failed" ? job.lastError : null);
+    if (error) lines.push([], ...plain(error).split("\n").map((l): Seg[] => [{ text: l, fg: theme.failure }]));
+    // A learn run's log ends with what it learned.
+    if (job.type === "learn" && run.outcome !== "running" && logOf === run.id) lines.push([], ...learnedLines(run.id));
+    setDetails(lines, { tail: true });
+  };
+  // j/k on the Phases tab: the previous or next phase that has run. Back on the newest, it follows again.
+  const movePhase = (d: number) => {
+    const started = shownPhases.filter((p) => p.runId);
+    if (!started.length) return;
+    const at = started.findIndex((p) => p.runId === phaseAt);
+    const to = Math.max(0, Math.min((at < 0 ? started.length - 1 : at) + d, started.length - 1));
+    phaseAt = started[to]!.runId;
+    phaseFollow = to === started.length - 1;
+    detailScroll = null;
+    renderDetail();
+    void loadPhaseLog();
+  };
+  const onPhases = () => focus === "detail" && detailOf === "work" && detailP.tabs === WORK_TABS_DETAIL && detailP.tab === 1;
+  // Into the log, or back to the sidebar: the log's outline goes green, the rest of the panel's border dim green.
+  const focusLog = (on: boolean) => {
+    logFocus = on;
+    detailP.region = on ? details : null;
+    renderDetail();
+    renderBar();
+  };
+  // The selected phase's log: fetched once for a finished run, again each time while it runs.
+  const loadPhaseLog = async () => {
+    const work = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id) : undefined;
+    if (!work || detailP.tab !== 1) return;
+    const p = selectedPhase(workPhases(work));
+    if (!p?.runId) {
+      logLines = [];
+      logOf = null;
+      return;
+    }
+    if (logOf === p.runId && p.state !== "running") return;
+    const id = p.runId;
+    try {
+      const got = (await client.get<{ lines: string[] }>(`/runs/${id}/log?lines=400&ansi=1`)).lines;
+      // Another phase was picked meanwhile: its own load draws it.
+      if (phaseAt !== id) return;
+      logLines = got;
+      logOf = id;
+    } catch (err) {
+      note = errText(err);
+    }
+    renderDetail();
   };
 
   const renderWork = (w: Work) => {
@@ -514,10 +808,11 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       detailP.tabs = WORK_TABS_DETAIL;
       detailP.tab = 0;
     }
-    if (detailP.tab === 1 || detailP.tab === 2) {
-      header.content = styled([{ text: plain(`WO-${w.number} ${w.title}`), bold: true }, dimSeg(detailP.tab === 1 ? `  ${lastRun() ? `${lastRun()!.type} · attempt ${lastRun()!.attempt}` : "no runs yet"}` : "  plan")]);
-      if (detailP.tab === 1) setDetails(logLines.length ? logLines.map((l) => [{ text: plain(l) }]) : [[dimSeg(`No output yet. ${keymap.say("factory.attach")} attaches to the running stage.`)]], { tail: true });
-      else setDetails(planText ? planText.split("\n").map((l) => [{ text: plain(l) }]) : [[dimSeg("No plan yet: Planning writes it.")]]);
+    if (detailP.tab === 1) return renderPhases(w);
+    if (detailP.tab === 2) {
+      header.content = styled([{ text: plain(`WO-${w.number} ${w.title}`), bold: true }, dimSeg("  plan")]);
+      // The plan is Markdown, drawn as a description is.
+      setDetails(planText ? markdownRows(planText, { width: detailWidth() }) : [[dimSeg("No plan yet: Planning writes it.")]]);
       return;
     }
     header.content = styled([
@@ -538,25 +833,49 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         [],
       );
     }
-    if (w.prUrl) lines.push([dimSeg("PR  "), { text: plain(w.prUrl) }, dimSeg(`  (${keymap.say("factory.open")} opens it)`)], []);
-    lines.push([dimSeg("Cards")]);
-    for (const wc of w.cards) {
-      const c = cardById(wc.cardId);
-      lines.push([
-        { text: "  " },
-        { text: plain(c ? (c.customId ? `${c.customId} ${c.name}` : c.name) : wc.cardId) },
-        ...(wc.part ? [dimSeg(`  part: ${plain(wc.part)}`)] : []),
-      ]);
+    // Its cards, its PR, then its jobs (newest first).
+    const items: RefItem[] = w.cards.map((wc) => cardRef(wc.cardId, wc.part));
+    if (w.prUrl) items.push({ ref: { kind: "pr", url: w.prUrl }, kind: "PR", title: w.prUrl, label: "opens in the browser" });
+    const ownJobs = workView?.work.id === w.id ? [...workView.jobs].sort((a, b) => b.createdAt - a.createdAt) : [];
+    // A job's phase as a pill, then when it was made (they're the work's own: no WO-n).
+    for (const j of ownJobs) {
+      items.push({ ref: { kind: "job", id: j.id }, kind: "job", pill: { label: jobName(j.type), color: jobColor(j.type) }, title: `made ${ago(j.createdAt)}`, label: jobLabel(j) || JOB_STATE[j.state], mark: jobMark(j) });
     }
-    if (w.stages.length) lines.unshift(stageStrip(w.stages), []);
-    if (w.status === "pending") lines.push([], [dimSeg(`${keymap.say("factory.go")} starts it: cards to “ai working”, a worktree, Planning → Development → Testing, then a pushed branch and a PR.`)]);
-    else if (w.status === "active") lines.push([], [dimSeg(`${keymap.say("factory.attach")} attaches to the running stage (q, esc or ctrl-c come back). ${keymap.say("factory.cancel")} cancels.`)]);
-    else if (w.status === "waiting") lines.push([], [dimSeg("r retries the failed step. x cancels.")]);
+    lines.push(...referenceLines(`work:${w.id}`, items, blockerItems(w)));
+    // Its budget and what its Claude jobs cost, under the stage strip. The budget comes with the works list, so it
+    // follows its cards' changes (a card's update reloads the lists).
+    const cost = workMoney({ work: w, card: cardById, jobs: workView?.work.id === w.id ? workView.jobs : null, width: detailWidth() });
+    // After the strip, how long it has run: its phases, then its other jobs (`[Total 12m + 850ms from jobs]`).
+    // Each stage's time has its retries in it, as the total has.
+    const own = workView?.work.id === w.id ? workView.jobs : null;
+    const times = own ? runTimes(own) : null;
+    const total: Seg[] = times && times.phases + times.jobs > 0 ? [dimSeg(`  [Total ${runTime(times.phases)}${times.jobs > 0 ? ` + ${runTime(times.jobs)} from jobs` : ""}]`)] : [];
+    if (w.stages.length || cost.length) lines.unshift(...(w.stages.length ? [[...stageStrip(w.stages, own ? timesByType(own) : undefined), ...total]] : []), ...(w.stages.length && cost.length ? [[]] : []), ...cost, []);
+    const say = (id: Parameters<typeof keymap.say>[0]) => keymap.say(id);
+    if (w.status === "pending")
+      lines.push(
+        [],
+        [dimSeg(`${say("factory.go")} starts it: cards to “ai working”, a worktree, Planning → Development → Testing, then a pushed branch and a PR.`)],
+        [dimSeg(`${say("factory.note")} starts it with a note its first Claude run reads.`)],
+      );
+    else if (w.status === "active")
+      lines.push([], [dimSeg(`${say("factory.attach")} attaches to the running stage (q, esc or ctrl-c come back). ${say("factory.stop")} stops it; ${say("factory.cancel")} cancels the work.`)]);
+    else if (w.status === "waiting" && w.waitingReason?.startsWith("Blocked: "))
+      lines.push([], [dimSeg(`${say("factory.note")} lets it go on with a note: it stacks the works it builds on itself. ${say("factory.cancel")} cancels.`)]);
+    else if (w.status === "waiting")
+      lines.push(
+        [],
+        [dimSeg(`${say("factory.go")} retries the failed step; ${say("factory.note")} retries it with a note for the run. ${say("factory.replan")} plans it again. ${say("factory.cancel")} cancels.`)],
+      );
     setDetails(lines);
   };
 
   const renderDetail = () => {
     detailP.textRules = null;
+    // Shown again by a work's Phases tab.
+    phaseSide.visible = false;
+    // Set again by a work's or job's Overview.
+    refs = [];
     const job = detailOf === "job" ? selectedJob() : null;
     if (job) return renderJob(job);
     const work = detailOf === "work" ? allWorks.find((w) => w.id === works.selected?.id) : undefined;
@@ -569,43 +888,120 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     const tab = fromOther || !card ? 0 : detailP.tab;
     detailP.tabs = card ? ["Overview", count ? `Comments (${count})` : "Comments"] : ["Overview"];
     detailP.tab = tab;
-    if (card) ensureComments(card);
+    if (card) ensureCard(card);
     if (card && detailP.tab === 1) return renderComments(card);
     if (!card) {
       header.content = styled([dimSeg(project ? "No card selected." : "No project yet.")]);
       setDetails([project ? [dimSeg(`Cards come from the ClickUp folder in settings (${keymap.say("factory.settings")}). ${keymap.say("factory.sync")} syncs now.`)] : [dimSeg(`Onboarding adds one. ${keymap.say("factory.projects")} opens the project list.`)]]);
       return;
     }
+    renderCard(card);
+  };
+
+  // The width the detail's text has.
+  // From the panel's width, which is known before the Phases sidebar's showing or hiding has been laid out.
+  const detailWidth = () => Math.max(10, (detailP.node.width ? detailP.node.width - 2 - (phaseSide.visible ? PHASES_W : 0) : details.width || 60) - 2);
+
+  // A picture's rows, as cards shows them: its name, then the picture centred, at its own size within the room there
+  // is (no taller than the panel less the line before it and its name's). `key`: its attachment, null when the card
+  // has no copy that downloads (the name only). `placed` gets what setDetails draws in its rows.
+  const pictureRows = (card: Card, key: string | null, name: string, slot: string, w: number, placed: Map<string, { image: NativeImage; columns: number; rows: number }>) => {
+    const rows: Seg[][] = [[dimSeg("[image] "), { text: plain(name) }]];
+    if (!key) return rows;
+    const got = pictures.get(`${card.id}:${key}`);
+    if (got === undefined || got === "loading") {
+      ensurePicture(card, key);
+      rows.push([dimSeg("loading…")]);
+    } else if ("error" in got) rows.push([dimSeg(plain(`couldn't show it: ${got.error}`))]);
+    else {
+      const size = fitImage({ pixels: got.image, cell: cellSize(renderer), widest: w, tallest: Math.max(3, (details.height || 20) - 2) });
+      placed.set(slot, { image: got.image, ...size });
+      for (let r = 0; r < size.rows; r++) rows.push([{ text: `${PICTURE}${slot}` }]);
+    }
+    return rows;
+  };
+
+  // A card's Overview, as cards shows one: the status pill, its code and name, what it's filed as (priority, list,
+  // assignees) and its link; its fields; then its description, subtasks and checklists, a rule between each.
+  const renderCard = (card: Card) => {
+    const d = cardDetails.get(card.id);
+    const got = d && "got" in d ? d.got : null;
     const step = stepOf(settings, card.status);
-    const head: Seg[] = [
-      ...pill(card.status, step ? pillColor(STEP_PILL[step]) : theme.gone),
-      { text: " " },
-      { text: plain(card.name), bold: true },
-      dimSeg(`  ${[card.customId, `updated ${ago(card.dateUpdated)}`].filter(Boolean).join(" · ")}`),
-    ];
-    header.content = styled(head);
-    const row = (k: string, v: string): Seg[] => [dimSeg(k.padEnd(12)), { text: plain(v) }];
+    const meta = got ? [got.priority ?? "no priority", got.list, got.assignees.join(", ")].filter(Boolean) : [`updated ${ago(card.dateUpdated)}`];
+    header.content = styled(
+      [
+        ...pill(plain(card.status), step ? pillColor(STEP_PILL[step]) : theme.gone),
+        { text: " " },
+        { text: plain(card.customId ? `${card.customId} · ${card.name}` : card.name), bold: true },
+        dimSeg(`  ${plain(meta.join(" · "))}`),
+      ],
+      [dimSeg(plain(card.url))],
+    );
+    const w = detailWidth();
+    const row = (k: string, v: Seg[]): Seg[] => [dimSeg(k.padEnd(12)), ...v];
+    const day = (ms: number) => new Date(ms).toLocaleDateString("en-US", { year: "numeric", month: "short", day: "numeric" });
     // Tags as pills: the needs-info one amber (it waits on someone), the others grey.
     const needsInfo = settings?.triage.needsInfoTag.trim().toLowerCase();
     const tagPills: Seg[] = card.tags.length
       ? card.tags.flatMap((t, i) => [...(i ? [{ text: " " }] : []), ...pill(plain(t), t.toLowerCase() === needsInfo ? theme.waiting : theme.gone)])
       : [dimSeg("none")];
-    setDetails([
-      row("Status", card.status),
-      row("Step", step ?? "none of factory's steps"),
-      [dimSeg("Tags".padEnd(12)), ...tagPills],
-      row("Code", card.customId ?? "—"),
-      row("List", card.listId),
-      row("Updated", new Date(card.dateUpdated).toLocaleString()),
-      row("Synced", ago(card.syncedAt)),
-      row("Link", card.url),
-      row("Work", card.workNumber ? `WO-${card.workNumber}` : "none yet"),
-      ...(card.triage
-        ? [[], [{ text: card.triage === "needs_human" ? "Needs info: " : "Ignored: ", fg: theme.waiting, bold: true }, { text: plain(card.triageNote ?? "") }]]
-        : []),
+    const work = card.workNumber ? allWorks.find((x) => x.number === card.workNumber) : undefined;
+    const lines: Seg[][] = [
+      row("Step", [step ? { text: step } : dimSeg("none of factory's steps")]),
+      row("Work", card.workNumber ? [{ text: plain(`WO-${card.workNumber}${work ? ` ${work.title}` : ""}`) }] : [dimSeg("none yet")]),
+      row("Tags", tagPills),
+      // `!= null`: a daemon from before budgets sends none.
+      ...(card.budgetUsd != null ? [row("Budget", [{ text: `$${card.budgetUsd}` }])] : []),
+      ...(got?.startDate ? [row("Start", [{ text: day(got.startDate) }])] : []),
+      ...(got?.dueDate ? [row("Due", [{ text: day(got.dueDate) }])] : []),
+      ...(got?.fields ?? []).map((f) => row(cut(plain(f.name), 11), [{ text: plain(f.value) }])),
+      row("Updated", [{ text: new Date(card.dateUpdated).toLocaleString() }, dimSeg(` · ${ago(card.dateUpdated)} · synced ${ago(card.syncedAt)}`)]),
+    ];
+    if (card.triage) {
+      lines.push([], [{ text: card.triage === "needs_human" ? "Needs info: " : "Ignored: ", fg: theme.waiting, bold: true }, { text: plain(card.triageNote ?? "") }]);
+    }
+    // What its work builds on.
+    const blockers = blockerItems(work);
+    if (blockers.length) lines.push([], ...referenceLines(`card:${card.id}`, [], blockers));
+    lines.push([{ text: RULE }]);
+    const placed = new Map<string, { image: NativeImage; columns: number; rows: number }>();
+    if (!d) lines.push([dimSeg("Loading the description…")]);
+    else if (!got) lines.push([{ text: plain(`Details unavailable: ${"error" in d ? d.error : ""}`), fg: theme.failure }]);
+    else if (!got.markdown) lines.push([dimSeg("No description.")]);
+    else {
+      let n = 0;
+      lines.push(
+        ...markdownRows(got.markdown, {
+          width: w,
+          image: (src, alt) => {
+            const key = attachmentKey(src);
+            return pictureRows(card, got.images.includes(key) ? key : null, alt || "image", `description:${n++}`, w, placed);
+          },
+        }),
+      );
+    }
+    if (got?.subtasks.length) {
+      const done = got.subtasks.filter((t) => t.closed).length;
+      lines.push([{ text: RULE }], [{ text: "Subtasks", bold: true }, dimSeg(` ${done}/${got.subtasks.length}`)]);
+      for (const t of got.subtasks) {
+        const status = plain(t.status);
+        const name = cut(plain(t.name), Math.max(4, w - 3 - Bun.stringWidth(status)));
+        const gap = Math.max(1, w - 2 - Bun.stringWidth(name) - Bun.stringWidth(status));
+        lines.push([dimSeg("• "), t.closed ? dimSeg(name) : { text: name }, { text: " ".repeat(gap) }, dimSeg(status)]);
+      }
+    }
+    for (const c of got?.checklists ?? []) {
+      const done = c.items.filter((i) => i.resolved).length;
+      lines.push([{ text: RULE }], [{ text: plain(c.name || "Checklist"), bold: true }, dimSeg(` ${done}/${c.items.length}`)]);
+      for (const i of c.items) lines.push([dimSeg(i.resolved ? "☑ " : "☐ "), i.resolved ? dimSeg(plain(i.name)) : { text: plain(i.name) }]);
+    }
+    lines.push(
       [],
       [dimSeg(card.triage === "needs_human" ? `Answer on the card in ClickUp; its next change is grouped again. ${keymap.say("factory.open")} opens it.` : `${keymap.say("factory.open")} opens it in the browser.`)],
-    ]);
+    );
+    placing = placed;
+    setDetails(lines);
+    placing = new Map();
   };
 
   // Like cards' thread: who wrote it (bold) on the left, when (dim) on the right, the text under it, a rule between
@@ -635,21 +1031,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         for (const l of body) rows.push(...(l.length ? wrapSegs(l, w) : [[]]));
         // Its pictures, as cards shows them: the name, then the picture centred, at its own size within the room
         // there is (no taller than the panel less the comment's name line and this one).
-        c.images.forEach((m, n) => {
-          rows.push([dimSeg("[image] "), { text: plain(m.name) }]);
-          if (!m.key) return;
-          const got = pictures.get(`${card.id}:${m.key}`);
-          if (got === undefined || got === "loading") {
-            ensurePicture(card, m.key);
-            rows.push([dimSeg("loading…")]);
-          } else if ("error" in got) rows.push([dimSeg(plain(`couldn't show it: ${got.error}`))]);
-          else {
-            const size = fitImage({ pixels: got.image, cell: cellSize(renderer), widest: w, tallest: Math.max(3, (details.height || 20) - 2) });
-            const slot = `${c.id}:${n}`;
-            placed.set(slot, { image: got.image, ...size });
-            for (let r = 0; r < size.rows; r++) rows.push([{ text: `${PICTURE}${slot}` }]);
-          }
-        });
+        c.images.forEach((m, n) => rows.push(...pictureRows(card, m.key, m.name, `${c.id}:${n}`, w, placed)));
       });
       rows.push([], [dimSeg("end of thread")]);
     }
@@ -659,12 +1041,28 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   };
 
   // The detail panel's text, wrapped to rows and scrolled (detailScroll). RULE rows become separators joined to the
-  // border. `tail`: a log, shown from its end while it isn't scrolled.
+  // border; References rows (refLines) are one row each, the cursor's with the quiet background. `tail`: a log, shown
+  // from its end while it isn't scrolled.
   const setDetails = (lines: Seg[][], o: { tail?: boolean } = {}) => {
-    const w = Math.max(10, (details.width || 60) - 2);
-    const rows = lines.flatMap((l): Seg[][] => (marker(l) || !l.length ? [l] : wrapSegs(l, w)));
+    const w = detailWidth();
+    const rows: Seg[][] = [];
+    const refRows: number[] = [];
+    for (const l of lines) {
+      const ref = refLines.get(l);
+      if (ref !== undefined) refRows[ref] = rows.length;
+      if (ref !== undefined || marker(l) || !l.length) rows.push(l);
+      else rows.push(...wrapSegs(l, w, contOf(l)));
+    }
     const height = Math.max(1, details.height || 20);
     detailMax = Math.max(0, rows.length - height);
+    const cursor = refs.length ? refRows[refAt] : undefined;
+    // The cursor moved: its row comes into view, scrolling no more than that takes.
+    if (revealRef && cursor !== undefined) {
+      const top = Math.max(0, Math.min(detailScroll ?? 0, detailMax));
+      if (cursor < top) detailScroll = cursor;
+      else if (cursor >= top + height) detailScroll = cursor - height + 1;
+    }
+    revealRef = false;
     // A log scrolled back to its end follows it again.
     if (o.tail && detailScroll !== null && detailScroll >= detailMax) detailScroll = null;
     detailFirst = Math.max(0, Math.min(detailScroll ?? (o.tail ? detailMax : 0), detailMax));
@@ -682,7 +1080,13 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       const id = kitty.show(p.image, p.columns, p.rows);
       return [{ text: " ".repeat(Math.max(0, Math.floor((w - p.columns) / 2))) }, KittyImages.row(id, n - at.get(slot)!.first, p.columns)];
     };
-    details.content = styled(...shown.map((r, n) => (marker(r) ? pictureRow(detailFirst + n) : r)));
+    // The cursor's row: the quiet background across the panel, as a list's (fainter while the detail isn't focused).
+    const lit = (r: Seg[]): Seg[] => {
+      const bg = focus === "detail" ? theme.quiet : theme.quieter;
+      // A cell with its own background (a pill) keeps it.
+      return [...r.map((x) => ({ ...x, bg: x.bg ?? bg })), { text: " ".repeat(Math.max(0, w - segsWidth(r))), bg }];
+    };
+    details.content = styled(...shown.map((r, n) => (marker(r) ? pictureRow(detailFirst + n) : detailFirst + n === cursor ? lit(r) : r)));
     placePictures(at, w);
   };
 
@@ -760,22 +1164,28 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     renderDetail();
   };
 
-  // Reads the card's comments unless they're known for it as it is now; `force` reads them again.
-  const ensureComments = (card: Card, force = false) => {
-    const got = comments.get(card.id);
-    if (!project || loadingComments.has(card.id) || (!force && got && got.at === card.dateUpdated)) return;
-    if (commentTimer) clearTimeout(commentTimer);
+  // Reads the card's comments and details unless they're known for it as it is now; `force` reads them again.
+  const ensureCard = (card: Card, force = false) => {
+    const known = (m: Map<string, { at: number }>) => m.get(card.id)?.at === card.dateUpdated;
+    if (!project || loadingCards.has(card.id) || (!force && known(comments) && known(cardDetails))) return;
+    if (cardTimer) clearTimeout(cardTimer);
     const projectId = project.id;
+    const at = card.dateUpdated;
     // A moment after the cursor stops, so j-j-j doesn't read every card on the way.
-    commentTimer = setTimeout(async () => {
-      loadingComments.add(card.id);
-      try {
-        const list = await client.get<CardComment[]>(`/projects/${projectId}/cards/${card.id}/comments`);
-        comments.set(card.id, { at: card.dateUpdated, list });
-      } catch (err) {
-        comments.set(card.id, { at: card.dateUpdated, error: errText(err) });
-      }
-      loadingComments.delete(card.id);
+    cardTimer = setTimeout(async () => {
+      loadingCards.add(card.id);
+      const base = `/projects/${projectId}/cards/${card.id}`;
+      await Promise.all([
+        client.get<CardComment[]>(`${base}/comments`).then(
+          (list) => comments.set(card.id, { at, list }),
+          (err) => comments.set(card.id, { at, error: errText(err) }),
+        ),
+        client.get<CardDetail>(`${base}/detail`).then(
+          (got) => cardDetails.set(card.id, { at, got }),
+          (err) => cardDetails.set(card.id, { at, error: errText(err) }),
+        ),
+      ]);
+      loadingCards.delete(card.id);
       if (detailOf === "card" && cards.selected?.id === card.id) renderDetail();
     }, force ? 0 : 250);
   };
@@ -792,29 +1202,52 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   const H = (id: ActionId) => keymap.hint(id);
   const renderBar = () => {
     const k: [string, string][] =
-      focus === "detail"
-        ? [[H("factory.left"), "back"], ...(detailOf === "card" && detailP.tab === 1 ? [[keymap.pair("move.down", "move.up"), "scroll"] as [string, string]] : []), [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"], [H("factory.open"), "open"]]
+      logFocus
+        ? [
+            [H("factory.left"), "phases"],
+            [keymap.pair("move.down", "move.up"), "scroll"],
+            [keymap.pair("move.page-down", "move.page-up"), "page"],
+            [keymap.pair("move.top", "move.bottom"), "top/end"],
+          ]
+        : onPhases()
+        ? [
+            [H("factory.left"), "back"],
+            [keymap.pair("move.down", "move.up"), "phases"],
+            ["enter", "log"],
+            [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"],
+          ]
+        : focus === "detail"
+        ? [
+            [H("factory.left"), "back"],
+            ...((refs.length ? [[keymap.pair("move.down", "move.up"), "references"], ["enter", "go to it"]] : [[keymap.pair("move.down", "move.up"), "scroll"]]) as [string, string][]),
+            [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"],
+            [H("factory.open"), "open"],
+          ]
         : focus === "project"
           ? [["enter", "switch project"]]
-          : [[keymap.pair("move.down", "move.up"), "move"], [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"], ...(detailP.tabs.length > 1 ? [[keymap.pair("factory.detail-tab-prev", "factory.detail-tab-next"), "detail tab"] as [string, string]] : []), [keymap.pair("factory.detail-down", "factory.detail-up"), "scroll detail"], ["enter", "details"], [H("factory.open"), "open"]];
+          : [[keymap.pair("move.down", "move.up"), "move"], [H("factory.filter"), "filter"], ...(filters[focus as Section] !== null ? [["esc", "clear filter"] as [string, string]] : []), [keymap.pair("factory.tab-prev", "factory.tab-next"), "tab"], ...(detailP.tabs.length > 1 ? [[keymap.pair("factory.detail-tab-prev", "factory.detail-tab-next"), "detail tab"] as [string, string]] : []), [keymap.pair("factory.detail-down", "factory.detail-up"), "scroll detail"], ["enter", "details"], [H("factory.open"), "open"]];
     if (detailOf === "job") {
       const j = selectedJob();
       if (j?.runs.some((r) => r.tmuxSession)) k.push([H("factory.attach"), "attach"]);
-      if (j?.state === "failed") k.push([H("factory.retry"), "retry"]);
+      if (j?.state === "failed") k.push([H("factory.go"), "retry"]);
     }
     if (detailOf === "work" && works.selected) {
       const w = allWorks.find((x) => x.id === works.selected!.id);
-      if (w?.status === "pending") k.push([H("factory.go"), "go"]);
-      if (w?.status === "active") k.push([H("factory.attach"), "attach"]);
-      if (w?.status === "waiting") k.push([H("factory.retry"), "retry"], [H("factory.replan"), "plan again"]);
+      if (w?.status === "pending") k.push([H("factory.go"), "go"], [H("factory.note"), "go with a note"]);
+      if (w?.status === "active") k.push([H("factory.attach"), "attach"], [H("factory.stop"), "stop"]);
+      if (w?.status === "waiting" && w.waitingReason?.startsWith("Blocked: ")) k.push([H("factory.note"), "go on with a note"]);
+      else if (w?.status === "waiting") k.push([H("factory.go"), "retry"], [H("factory.note"), "retry with a note"], [H("factory.replan"), "plan again"]);
       if (w && w.status !== "delivered" && w.status !== "cancelled") k.push([H("factory.cancel"), "cancel"]);
     }
+    const can = travel?.();
+    if (can?.back || can?.forward) k.push([keymap.pair("app.back", "app.forward"), "back/forward"]);
     k.push([H("factory.sync"), "sync"], [H("factory.regroup"), "regroup"], [H("factory.settings"), "settings"], [H("factory.projects"), "projects"], [H("app.screens"), "screens"], [H("app.quit"), "quit"]);
     const state: string[] = [];
     if (project) state.push(project.name);
     if (syncing) state.push("syncing…");
     else if (sync?.lastFinishedAt) state.push(`synced ${ago(sync.lastFinishedAt)}`);
     const g = grouping();
+    if (settings && !settings.triage.autoGroup) state.push("grouping: manual");
     if (g?.state === "leased" || g?.state === "queued") state.push("grouping cards…");
     else if (g?.state === "waiting") state.push("grouping: retry soon");
     if (note) state.push(note);
@@ -825,12 +1258,23 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         : g?.state === "failed"
           ? `grouping failed: ${(g.lastError ?? "").split("\n")[0]} (${keymap.say("factory.regroup")} tries again)`
           : undefined;
-    bar.set({ error: error ? plain(error) : undefined, keys: keys([H("app.search"), "search"], [H("app.help"), "keys"], ...k), state });
+    const typed = typing ? keys(["type", "filter"], [keymap.pair("typing.next", "typing.prev"), "move"], ["enter", "keep it"], ["esc", "clear it"]) : null;
+    bar.set({ error: error ? plain(error) : undefined, keys: typed ?? keys([H("app.search"), "search"], [H("app.help"), "keys"], ...k), state });
   };
 
   const setFocus = (f: Focus) => {
+    // Typing ends when you leave that list; its filter stays.
+    if (typing && typing !== f) {
+      const s = typing;
+      typing = null;
+      renderSection(s);
+    }
     focus = f;
     if (f !== "detail") lastLeft = f;
+    if (f !== "detail" && logFocus) {
+      logFocus = false;
+      detailP.region = null;
+    }
     projectP.focused = f === "project";
     jobsP.focused = f === "jobs";
     jobList.focused = f === "jobs";
@@ -851,14 +1295,19 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     if (f !== "detail") renderJobs();
     worksP.node.flexGrow = f === "works" ? 3 : 1;
     cardsP.node.flexGrow = f === "cards" ? 3 : 1;
+    // The References cursor lights up with the detail's focus.
+    if (f === "detail") renderDetail();
     if (f === "works" || f === "cards" || f === "jobs") {
       const of = f === "works" ? "work" : f === "jobs" ? "job" : "card";
       if (of !== detailOf) detailScroll = null;
       detailOf = of;
       renderDetail();
       if (f === "jobs") void loadJobLog();
+      // Its jobs, for its References.
+      if (f === "works") void loadWork();
     }
     renderBar();
+    moved(true);
   };
 
   // ---------- data ----------
@@ -944,7 +1393,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     else if (picked) await useProject(picked);
   };
 
-  // The selected work's details, and its Log or Plan when that tab is open.
+  // The selected work's details, and its Phases or Plan when that tab is open.
   const loadWork = async () => {
     const id = detailOf === "work" ? works.selected?.id : undefined;
     if (!id) {
@@ -953,9 +1402,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     }
     try {
       workView = await client.get<WorkView>(`/works/${id}`);
-      const run = lastRun();
-      if (detailP.tab === 1 && run) logLines = (await client.get<{ lines: string[] }>(`/runs/${run.id}/log?lines=400`)).lines;
-      else if (detailP.tab === 1) logLines = [];
+      if (detailP.tab === 1) await loadPhaseLog();
       if (detailP.tab === 2) {
         planText = await client
           .get<Artifact>(`/works/${id}/artifacts/plan`)
@@ -980,11 +1427,52 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       return;
     }
     try {
-      jobLog = (await client.get<{ lines: string[] }>(`/runs/${run.id}/log?lines=400`)).lines;
+      jobLog = (await client.get<{ lines: string[] }>(`/runs/${run.id}/log?lines=400&ansi=1`)).lines;
     } catch (err) {
       note = errText(err);
     }
     renderDetail();
+  };
+
+  // What the selected learn job's last run learned, then the detail again.
+  const loadLearned = async (runId: string) => {
+    if (learning.has(runId)) return;
+    learning.add(runId);
+    try {
+      learned.set(runId, { at: Date.now(), got: await client.get<RunLearned>(`/runs/${runId}/learned`) });
+    } catch (err) {
+      learned.set(runId, { at: Date.now(), error: errText(err) });
+    } finally {
+      learning.delete(runId);
+    }
+    // The job's detail, or the work's Phases log, may show it.
+    if ((detailOf === "job" && selectedJob() && lastRunOf(selectedJob()!)?.id === runId) || (detailOf === "work" && phaseAt === runId)) renderDetail();
+  };
+  // The Learned section of a learn job: each change, what it is and where it stands, then what it confirmed.
+  const learnedLines = (runId: string): Seg[][] => {
+    const got = learned.get(runId);
+    if (!got || Date.now() - got.at > 10_000) void loadLearned(runId);
+    if (!got) return [[dimSeg("Learned")], [dimSeg("  loading…")]];
+    if ("error" in got) return [[dimSeg("Learned")], [dimSeg(`  ${plain(got.error)}`)]];
+    const { changes, confirmed } = got.got;
+    if (!changes.length && !confirmed.length) return [[dimSeg("Learned")], [dimSeg("  nothing new")]];
+    const room = Math.max(20, detailWidth() - 30);
+    const verb = (c: RunLearned["changes"][number]) => (c.after.kind === "setting" ? "setting" : c.action === "add" ? "added" : c.action === "archive" ? "archived" : "edited");
+    const what = (c: RunLearned["changes"][number]) =>
+      c.after.kind === "setting" ? `${c.after.title} = ${c.after.body.split("\n")[0] || "(empty)"}` : `${c.after.kind} · ${c.after.title}`;
+    const state = (c: RunLearned["changes"][number]): Seg[] =>
+      c.state === "proposed"
+        ? [{ text: "  waits for you", fg: theme.waiting }]
+        : c.state === "approved"
+          ? [{ text: "  approved", fg: theme.focus }]
+          : c.state === "rejected"
+            ? [dimSeg("  turned down")]
+            : [];
+    return [
+      [dimSeg("Learned")],
+      ...changes.map((c): Seg[] => [dimSeg(`  ${verb(c).padEnd(10)}`), { text: cut(plain(what(c)), room) }, ...state(c)]),
+      ...confirmed.map((e): Seg[] => [dimSeg(`  ${"confirmed".padEnd(10)}`), { text: cut(plain(e.title), room) }]),
+    ];
   };
 
   // The selected job's last run's prompt (once per run).
@@ -1125,6 +1613,57 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     renderBar();
   };
 
+  // Retries a waiting work's failed stage, or starts a pending one, with a note its next Claude run reads. A work blocked
+  // because the works it builds on are separate branches in review goes on and stacks them.
+  const withNote = async () => {
+    const w = selectedWork();
+    if (!w || (w.status !== "pending" && w.status !== "waiting") || modals.open) return;
+    const blocked = w.status === "waiting" && !!w.waitingReason?.startsWith("Blocked: ");
+    const verb = w.status === "pending" ? "Start" : "Retry";
+    const text = await modals.text(`${verb} WO-${w.number} with a note`, {
+      note: [
+        [{ text: w.status === "pending" ? "Planning reads it first; Development carries on its conversation." : "The stage that runs next reads it, before its plan and instructions." }],
+        ...(blocked ? [[{ text: "It's blocked: with a note, it goes on and stacks the works it builds on.", fg: theme.waiting }]] : []),
+      ],
+      placeholder: blocked ? "e.g. stack the PRs yourself and go on" : "what it should know or do",
+      validate: (s) => (s.trim() ? null : "Write the note, or esc for a plain retry with r."),
+    });
+    if (text === null) return;
+    try {
+      await client.post(`/works/${w.id}/${w.status === "pending" ? "go" : "retry"}`, { note: text });
+      followWork = w.id;
+      note = `WO-${w.number} ${w.status === "pending" ? "started" : blocked ? "goes on, stacking what it builds on" : "retried"}, with your note`;
+    } catch (err) {
+      note = errText(err);
+    }
+    renderBar();
+  };
+
+  // Stops the work's running Claude stage after asking; the work waits, and going on runs the stage again.
+  const stopWork = async () => {
+    const w = selectedWork();
+    if (!w || w.status !== "active" || modals.open) return;
+    const ok = await modals.confirm(
+      `Stop WO-${w.number}?`,
+      [
+        [{ text: "Its running stage ends now. What it changed so far stays in the worktree." }],
+        [dimSeg(`The work waits: ${keymap.say("factory.go")} runs the stage again, ${keymap.say("factory.note")} with a note.`)],
+      ],
+      "Stop it",
+      "Keep running",
+      { safe: true },
+    );
+    if (!ok) return;
+    try {
+      await client.post(`/works/${w.id}/stop`);
+      followWork = w.id;
+      note = `WO-${w.number} stopping`;
+    } catch (err) {
+      note = errText(err);
+    }
+    renderBar();
+  };
+
   // Hands the terminal to the stage's tmux session; q, esc or ctrl-c come back.
   const attach = async () => {
     const w = selectedWork();
@@ -1158,8 +1697,40 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     renderBar();
   };
 
-  // Goes to what a search found: its panel, on a tab that has it.
+  // Whether cards are grouped on their own, or only when you regroup (settings: triage.autoGroup).
+  const autoGroup = async () => {
+    if (!project || !settings || modals.open) return;
+    const on = settings.triage.autoGroup;
+    const v = await modals.pick(
+      "Group cards on their own?",
+      [
+        { label: "On", hint: "after each sync, and when settings change", value: true, current: on },
+        { label: "Off", hint: `only when you regroup (${keymap.say("factory.regroup")})`, value: false, current: !on },
+      ],
+      { note: [[dimSeg("Turn it off while you restore a snapshot or move cards by hand, so grouping doesn't start on cards that are midway.")]], tone: "ask" },
+    );
+    if (v === null || v === on) return;
+    try {
+      await client.patch(`/projects/${project.id}/settings`, { triage: { autoGroup: v } });
+      note = v ? "automatic grouping on" : "automatic grouping off";
+      await reload();
+    } catch (err) {
+      note = errText(err);
+    }
+    renderBar();
+  };
+
+  // Goes to what a search found: its panel, on a tab that has it. One step back and forward.
   const open = async (t: Target) => {
+    holding++;
+    try {
+      await openIn(t);
+    } finally {
+      holding--;
+    }
+    moved(true);
+  };
+  const openIn = async (t: Target) => {
     await loaded.promise;
     const known = () => (t.kind === "card" ? allCards : t.kind === "work" ? allWorks : jobs).some((x) => x.id === t.id);
     if (!known()) await reload();
@@ -1171,21 +1742,29 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       if (!shownCards().some((c) => c.id === t.id)) cardsP.setTab(2);
       renderCards();
       setFocus("cards");
-      cards.select(t.id);
+      reveal("cards", cards, t.id);
     } else if (t.kind === "work") {
       followWork = null;
       const status = allWorks.find((w) => w.id === t.id)!.status;
       worksP.setTab(WORK_TABS.findIndex((x) => x.statuses.includes(status)));
       renderWorks();
       setFocus("works");
-      works.select(t.id);
+      reveal("works", works, t.id);
       void loadWork();
     } else {
       jobsP.setTab(ongoing(jobs.find((j) => j.id === t.id)!) ? 0 : 1);
       renderJobs();
       setFocus("jobs");
-      jobList.select(t.id);
+      reveal("jobs", jobList, t.id);
     }
+  };
+  // Selects `id` in the list, clearing the list's filter when it hides it.
+  const reveal = (s: Section, l: RowList, id: string) => {
+    l.select(id);
+    if (l.selected?.id === id || filters[s] === null) return;
+    filters[s] = null;
+    renderSection(s);
+    l.select(id);
   };
 
   const openSettings = () => {
@@ -1208,12 +1787,106 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     }
   };
 
+  // ---------- back and forward ----------
+  type Spot = {
+    project: string;
+    focus: Focus;
+    lastLeft: Exclude<Focus, "detail">;
+    detailOf: "card" | "work" | "job";
+    card?: string;
+    work?: string;
+    job?: string;
+    tabs: [number, number, number];
+    detailTab: number;
+    scroll: number | null;
+    refsOf: string;
+    refAt: number;
+  };
+  // What you're looking at: the project's panel, or the card, work or job in the detail.
+  const place: Screen["place"] = () => {
+    if (!project) return { key: "", state: null, blank: true };
+    const ids = { card: cards.selected?.id, work: works.selected?.id, job: jobList.selected?.id };
+    const on = focus === "project" ? "project" : `${detailOf}:${ids[detailOf] ?? ""}`;
+    const state: Spot = {
+      project: project.id,
+      focus,
+      lastLeft,
+      detailOf,
+      ...ids,
+      tabs: [cardsP.tab, worksP.tab, jobsP.tab],
+      detailTab: detailP.tab,
+      scroll: detailScroll,
+      refsOf,
+      refAt,
+    };
+    return { key: `${project.id}|${on}`, state, blank: focus !== "project" && !ids[detailOf] };
+  };
+  // Puts it back as it was: the project, each panel's tab and row, the focus, the detail's tab, scroll and cursor.
+  const restore = async (raw: unknown) => {
+    const s = raw as Spot | null;
+    await loaded.promise;
+    if (!s) return;
+    if (s.project !== project?.id) {
+      const p = projects.find((x) => x.id === s.project);
+      if (!p) {
+        note = "that project is gone";
+        return renderBar();
+      }
+      await useProject(p);
+    }
+    followWork = null;
+    cardsP.setTab(s.tabs[0]);
+    renderCards();
+    worksP.setTab(s.tabs[1]);
+    renderWorks();
+    jobsP.setTab(s.tabs[2]);
+    renderJobs();
+    if (s.card) cards.select(s.card);
+    if (s.work) works.select(s.work);
+    if (s.job) jobList.select(s.job);
+    // What the detail shows has moved to another tab since (or is gone: open says so).
+    const id = s[s.detailOf];
+    const list = s.detailOf === "card" ? cards : s.detailOf === "work" ? works : jobList;
+    if (s.focus !== "project" && id && list.selected?.id !== id) await openIn({ kind: s.detailOf, id });
+    lastLeft = s.lastLeft;
+    detailOf = s.detailOf;
+    setFocus(s.focus);
+    detailOf = s.detailOf;
+    renderDetail();
+    if (s.detailTab < detailP.tabs.length) detailP.tab = s.detailTab;
+    detailScroll = s.scroll;
+    refsOf = s.refsOf;
+    refAt = s.refAt;
+    revealRef = true;
+    renderDetail();
+    renderBar();
+    if (detailOf === "work") void loadWork();
+    if (detailOf === "job") void loadJobLog();
+  };
+
+  // The reference the detail's cursor is on, while the detail has the keys.
+  const currentRef = () => (focus === "detail" ? refs[refAt] : undefined);
+  // Goes to it: a card, work or job in its panel, a PR in the browser.
+  const goRef = () => {
+    const r = currentRef();
+    if (!r) return;
+    if (r.kind === "pr") return openUrl(r.url);
+    void open({ kind: r.kind, id: r.id });
+  };
+
   const openCard = () => {
-    // From a work, its PR once there is one, else its first card.
+    // The reference under the cursor; else, from a work, its PR once there is one, else its first card.
+    const r = currentRef();
+    if (r) {
+      const url = r.kind === "pr" ? r.url : r.kind === "card" ? cardById(r.id)?.url : r.kind === "work" ? allWorks.find((x) => x.id === r.id)?.prUrl : undefined;
+      return url ? openUrl(url) : undefined;
+    }
     const w = detailOf === "work" ? allWorks.find((x) => x.id === works.selected?.id) : undefined;
     const id = w ? w.cards[0]?.cardId : cards.selected?.id;
     const url = w?.prUrl ?? (id ? cardById(id)?.url : undefined);
-    if (!url) return;
+    if (url) openUrl(url);
+  };
+  const openUrl = (url: string) => {
     try {
       Bun.spawn(["open", url], { stdin: "ignore", stdout: "ignore", stderr: "ignore" });
     } catch (err) {
@@ -1227,22 +1900,32 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     if (detailP.tabs.length < 2) return;
     detailP.setTab(detailP.tab + dir);
     detailScroll = null;
+    logFocus = false;
+    detailP.region = null;
     if (detailOf === "card") {
       const card = cards.selected ? cardById(cards.selected.id) : undefined;
-      if (card && detailP.tab === 1) ensureComments(card, true);
+      if (card && detailP.tab === 1) ensureCard(card, true);
     }
     renderDetail();
     renderBar();
     if (detailOf === "work") void loadWork();
     if (detailOf === "job") void loadJobLog();
+    moved();
   };
 
   // ---------- keys ----------
-  // Moving: the comments scroll in the card's Comments tab, else the focused list moves
-  // (the cards list when the detail is focused).
+  // Moving: in the detail, the cursor goes from one reference to the next where there are some (a work's or job's
+  // Overview), else the text scrolls; elsewhere the focused list moves.
   const moveBy = (d: number) => {
     if (focus === "project") return;
-    if (focus === "detail" && detailOf === "card" && detailP.tab === 1) return scrollDetail(d);
+    if (onPhases()) return logFocus ? scrollDetail(d) : movePhase(d);
+    if (focus === "detail" && refs.length) {
+      refAt = Math.max(0, Math.min(refAt + d, refs.length - 1));
+      revealRef = true;
+      renderDetail();
+      return moved();
+    }
+    if (focus === "detail") return scrollDetail(d);
     if (focus === "works") followWork = null;
     (focus === "works" ? works : focus === "jobs" ? jobList : cards).move(d);
   };
@@ -1261,6 +1944,7 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       renderJobs();
       renderDetail();
     } else if (focus === "detail") detailTab(d);
+    moved();
   };
   const act = (id: ActionId) => {
     const rows = rowsOf(id);
@@ -1275,9 +1959,19 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       case "factory.cards":
         return setFocus("cards");
       case "factory.detail":
+        if (onPhases() && phaseAt) return focusLog(true);
         return setFocus("detail");
       case "factory.left":
+        if (logFocus) return focusLog(false);
         return setFocus(lastLeft);
+      case "factory.filter": {
+        const s = sectionOf(focus);
+        if (!s) return;
+        typing = s;
+        filters[s] ??= "";
+        renderSection(s);
+        return renderBar();
+      }
       case "factory.tab-prev":
         return panelTab(-1);
       case "factory.tab-next":
@@ -1291,18 +1985,22 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         return scrollDetail(1);
       case "factory.detail-up":
         return scrollDetail(-1);
+      // Go on: a pending work starts, a waiting one's failed stage runs again, a failed job runs again.
       case "factory.go":
-        if (detailOf === "work") void workAction("go");
+        if (detailOf === "work") void workAction(selectedWork()?.status === "waiting" ? "retry" : "go");
+        else if (detailOf === "job") void retryJob();
+        return;
+      case "factory.stop":
+        if (detailOf === "work") void stopWork();
         return;
       case "factory.cancel":
         if (detailOf === "work") void workAction("cancel");
         return;
-      case "factory.retry":
-        if (detailOf === "work") void workAction("retry");
-        else if (detailOf === "job") void retryJob();
-        return;
       case "factory.replan":
         if (detailOf === "work") void replan();
+        return;
+      case "factory.note":
+        if (detailOf === "work") void withNote();
         return;
       case "factory.attach":
         if (detailOf === "work") void attach();
@@ -1310,6 +2008,8 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         return;
       case "factory.regroup":
         return void regroup();
+      case "factory.auto-group":
+        return void autoGroup();
       case "factory.sync":
         return void syncNow();
       case "factory.open":
@@ -1320,19 +2020,62 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
         return void pickProject();
     }
   };
-  // The keys that are no action's: a popup's, tab and enter.
+  // A section's lists, drawn again (with what the detail shows of them).
+  const renderSection = (s: Section) => {
+    if (s === "cards") return renderCards();
+    if (s === "works") renderWorks();
+    else renderJobs();
+    renderDetail();
+  };
+  // While a filter is typed in: the text, moving in the list, enter keeps it, esc clears it.
+  const typed = new Keys(() => {});
+  const typeKey = (s: Section, key: KeyEvent) => {
+    const id = typed.press("typing", key);
+    if (id === "waiting") return;
+    const f = filters[s] ?? "";
+    if (id === "typing.next" || id === "typing.prev") return (s === "cards" ? cards : s === "works" ? works : jobList).move(id === "typing.next" ? 1 : -1);
+    if (id === "typing.delete-word") filters[s] = f.replace(/\S*\s*$/, "");
+    else if (key.name === "escape") {
+      typing = null;
+      filters[s] = null;
+    } else if (key.name === "return" || key.name === "enter") {
+      typing = null;
+      if (!f.trim()) filters[s] = null;
+    } else if (key.name === "backspace") filters[s] = f.slice(0, -1);
+    else if (!key.ctrl && !key.meta && key.sequence.length === 1 && key.sequence >= " " && key.sequence !== "\x7f") filters[s] = f + key.sequence;
+    else return;
+    renderSection(s);
+    renderBar();
+  };
+  // The keys that are no action's: a popup's, a filter's, esc, tab and enter.
   const onKey = (key: KeyEvent) => {
     if (modals.key(key)) return;
+    if (typing) return typeKey(typing, key);
+    if (key.name === "escape" && logFocus) return focusLog(false);
+    if (key.name === "escape") {
+      // Clears the filter of the list you're in, and only that one.
+      const s = sectionOf(focus);
+      if (s && filters[s] !== null) {
+        filters[s] = null;
+        renderSection(s);
+        renderBar();
+      }
+      return;
+    }
     if (key.name === "tab") setFocus(focus === "detail" ? lastLeft : "detail");
     else if (key.name === "return" || key.name === "enter") {
       if (focus === "project") void pickProject();
       else if ((focus === "cards" && cards.selected) || (focus === "works" && works.selected) || (focus === "jobs" && jobList.selected)) setFocus("detail");
+      else if (onPhases()) {
+        if (phaseAt && !logFocus) focusLog(true);
+      } else if (focus === "detail") goRef();
     }
   };
   cards.onMove = () => {
     if (focus === "cards") detailOf = "card";
     detailScroll = null;
     renderDetail();
+    moved();
   };
   jobList.onMove = () => {
     if (focus === "jobs") detailOf = "job";
@@ -1341,14 +2084,21 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
     renderDetail();
     renderBar();
     void loadJobLog();
+    moved();
   };
   works.onMove = () => {
     if (focus === "works") detailOf = "work";
     detailScroll = null;
     logLines = [];
+    logOf = null;
+    phaseAt = null;
+    phaseFollow = true;
+    logFocus = false;
+    detailP.region = null;
     planText = "";
     renderDetail();
     void loadWork();
+    moved();
   };
 
   // ---------- start ----------
@@ -1377,7 +2127,11 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   };
   const offKeys = keymap.onChange(renderKeys);
   const barTimer = setInterval(renderBar, 10_000);
-  // An open Log tab follows the run.
+  // The Phases sidebar's spinner turns while a phase runs.
+  const offTick = ticker.on(() => {
+    if (parent.visible && phaseSide.visible && shownPhases.some((p) => p.state === "running")) drawPhaseList();
+  });
+  // An open Phases or Log tab follows the run.
   const logTimer = setInterval(() => {
     if (!parent.visible) return;
     if (detailOf === "work" && detailP.tab === 1 && !modals.open) void loadWork();
@@ -1403,15 +2157,26 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
   return {
     mode: "factory",
     fixed: [
-      { keys: ["enter"], name: "Open, or switch project" },
+      { keys: ["enter"], name: "Open, switch project, or go to a reference" },
       { keys: ["tab"], name: "Into the detail panel and back" },
+      { keys: ["esc"], name: "Clear the focused list's filter" },
     ],
     act,
     key: onKey,
-    paste: (text) => void modals.paste(text),
-    busy: () => modals.open,
+    paste: (text) => {
+      if (modals.paste(text) || !typing) return;
+      filters[typing] = (filters[typing] ?? "") + text.replace(/\s+/g, " ");
+      renderSection(typing);
+    },
+    busy: () => modals.open || typing !== null,
     open,
     run,
+    place,
+    restore,
+    say: (text) => {
+      note = text;
+      renderBar();
+    },
     // The project may have been switched in another screen.
     shown: () => {
       const p = projects.find((x) => x.id === session.projectId);
@@ -1423,8 +2188,10 @@ export function mountScreen({ renderer, client, config, parent, session, cwd, qu
       kitty?.dispose();
       clearInterval(barTimer);
       clearInterval(logTimer);
+      offTick();
       if (reloadTimer) clearTimeout(reloadTimer);
-      if (commentTimer) clearTimeout(commentTimer);
+      if (cardTimer) clearTimeout(cardTimer);
+      typed.forget();
       jobList.destroy();
       works.destroy();
       cards.destroy();

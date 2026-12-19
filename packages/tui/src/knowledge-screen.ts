@@ -5,7 +5,9 @@
 //   [2] Knowledge   Project·Global·To review·Limits│  the whole of it, and where it came from
 //   [3] History     of the tab's scope            │
 import {
+  type AgentJob,
   type FactoryEvent,
+  givenTo,
   type Job,
   type KnowledgeChange,
   type KnowledgeContent,
@@ -13,9 +15,12 @@ import {
   type KnowledgeList,
   type KnowledgeRestoreStep,
   type Project,
+  type Settings,
+  settingKeyOf,
+  settingValue,
   type Work,
 } from "@factory/core";
-import { type ActionId, askFullKeys, Bar, dimSeg, keymap, keys, Modals, Panel, plain, type Row, RowList, rowsOf, type Seg, styled, theme, tildify, timeCell, wrapSegs } from "@factory/tui-kit";
+import { type ActionId, askFullKeys, Bar, dimSeg, keymap, keys, Modals, Panel, pill, plain, type Row, RowList, rowsOf, type Seg, styled, theme, tildify, timeCell, wrapSegs } from "@factory/tui-kit";
 import { BoxRenderable, type KeyEvent, TextRenderable } from "@opentui/core";
 import { homedir } from "node:os";
 import { editText, type EntryText, entryFile, readEntryFile } from "./knowledge-edit.ts";
@@ -28,8 +33,12 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : String(e
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
 const DID: Record<KnowledgeChange["action"], string> = { add: "added", edit: "changed", archive: "archived", "bring-back": "brought back", pin: "pinned", unpin: "unpinned", restore: "restored" };
 const who = (c: Pick<KnowledgeChange, "actor">) => (c.actor === "user" ? "you" : c.actor);
+// The steps as the screens name them.
+const STEP: Record<AgentJob, string> = { "work-creation": "Grouping", planning: "Planning", development: "Development", testing: "Testing", learn: "Learning", prune: "Pruning" };
+// One grey pill per step whose agents get the entry (a tag, not a state: docs/tui-theme.md).
+const stepPills = (e: KnowledgeContent & { preset?: boolean }): Seg[] => givenTo(e).flatMap((j, i) => [...(i ? [{ text: " " }] : []), ...pill(STEP[j], theme.gone)]);
 
-export function mountKnowledge({ renderer, client, parent, session, quit: _ }: ScreenContext, o: { edit?: (text: string) => string } = {}): Screen {
+export function mountKnowledge({ renderer, client, parent, session, quit: _, moved: onMoved }: ScreenContext, o: { edit?: (text: string) => string } = {}): Screen {
   // ---------- layout ----------
   const root = new BoxRenderable(renderer, { flexDirection: "column", width: "100%", height: "100%" });
   const body = new BoxRenderable(renderer, { flexDirection: "row", flexGrow: 1 });
@@ -63,6 +72,8 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
   let entries: Entry[] = [];
   let proposed: KnowledgeChange[] = [];
   let changes: KnowledgeChange[] = [];
+  // The project's settings now, to tell whether a learned one is still in effect.
+  let settings: Settings | null = null;
   let works = new Map<string, Work>();
   let pruning = false;
   let focus: Focus = "list";
@@ -76,6 +87,11 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
   let readToEnd: string | null = null;
   let note = "";
   let connected = true;
+  // Back and forward (history.ts): while `holding`, a tab's moves on its way are one step, told after it.
+  let holding = 0;
+  const moved = (jump = false) => {
+    if (!holding) onMoved?.(jump);
+  };
   const follow = new AbortController();
 
   // The scope the tab is about; null: global.
@@ -84,6 +100,19 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
   const scopeName = () => (scope() ? plain(project!.name) : "global");
   const entry = () => (listP.tab === TABS.review ? null : (entries.find((e) => e.id === list.selected?.id) ?? null));
   const proposal = () => (listP.tab === TABS.review ? (proposed.find((c) => c.id === list.selected?.id) ?? null) : null);
+  // The settings knowledge changed for the project: not entries, so they're the newest applied change of each.
+  const learnedSettings = (): KnowledgeChange[] => {
+    if (listP.tab !== TABS.project || !scope()) return [];
+    const newest = new Map<string, KnowledgeChange>();
+    for (const c of changes) if (c.state === "applied" && c.after.kind === "setting" && (newest.get(c.entryId)?.seq ?? -1) < c.seq) newest.set(c.entryId, c);
+    return [...newest.values()].sort((a, b) => b.at - a.at);
+  };
+  const learnedSetting = () => learnedSettings().find((c) => c.id === list.selected?.id) ?? null;
+  // Whether the setting is still what the change made it; null when the settings aren't known.
+  const inEffect = (c: KnowledgeChange): boolean | null => {
+    const key = settingKeyOf(c.entryId);
+    return settings && key ? settingValue(settings, key) === c.after.body : null;
+  };
   const change = () => changes.find((c) => c.id === history.selected?.id) ?? null;
 
   // ---------- drawing ----------
@@ -98,6 +127,7 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
       time: () => timeCell("finished", Date.now() - e.updatedAt),
       title: e.title,
       label: label ? dimSeg(label) : undefined,
+      pills: stepPills(e),
       mark: e.archived ? { text: "–", fg: theme.dim } : { text: "•", fg: e.preset ? theme.dim : theme.focus },
     };
   };
@@ -108,6 +138,16 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
     return rows.sort((a, b) => rank(a) - rank(b) || (tab === TABS.limits ? b.seen - a.seen : 0) || b.updatedAt - a.updatedAt);
   };
   const changeTitle = (c: KnowledgeChange) => (c.after.kind === "setting" ? `setting ${c.after.title}` : c.after.title);
+  const settingRow = (c: KnowledgeChange): Row => {
+    const now = inEffect(c);
+    return {
+      id: c.id,
+      time: () => timeCell("finished", Date.now() - c.at),
+      title: `${c.after.title} = ${c.after.body.split("\n").join(", ") || "(empty)"}`,
+      label: dimSeg(now === false ? "changed since" : "setting"),
+      mark: now === false ? { text: "–", fg: theme.dim } : { text: "•", fg: theme.focus },
+    };
+  };
 
   const renderLists = () => {
     listP.tabs = ["Project", "Global", proposed.length ? `To review ${proposed.length}` : "To review", "Limits"];
@@ -128,7 +168,7 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
             label: dimSeg(c.after.kind === "setting" ? "setting" : `${c.before ? "changed" : "new"} ${c.after.kind}`),
             mark: { text: "?", fg: theme.waiting },
           }))
-        : inTab().map(entryRow),
+        : [...learnedSettings().map(settingRow), ...inTab().map(entryRow)],
     );
     history.empty = "No changes yet.";
     history.setRows(
@@ -146,7 +186,7 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
 
   const fact = (k: string, v: Seg[]): Seg[] => [dimSeg(k.padEnd(10)), ...v];
   const textLines = (t: string): Seg[][] => plain(t).replace(/\t/g, "    ").split("\n").map((l) => [{ text: l }]);
-  const stepsText = (c: KnowledgeContent) => (c.kind === "limitation" ? "not given to agents" : c.jobs.join(", ") || "every step that does the work");
+  const stepsText = (c: KnowledgeContent & { preset?: boolean }) => givenTo(c).map((j) => STEP[j]).join(", ") || (c.archived ? "none while archived" : "not given to agents");
   const contentLines = (c: KnowledgeContent): Seg[][] => [
     ...(c.summary ? [fact("When", [{ text: plain(c.summary) }])] : []),
     ...(c.kind === "setting" ? [] : [fact("Steps", [{ text: stepsText(c) }])]),
@@ -162,6 +202,9 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
       fact("At", [{ text: new Date(c.at).toLocaleString() }]),
       ...(c.workId ? [fact("From", [{ text: work ? plain(`WO-${work.number} ${work.title}`) : "a work" }])] : []),
       ...(c.reason ? [fact("Why", [{ text: plain(c.reason) }])] : []),
+      ...(c.after.kind === "setting" && c.state === "applied" && inEffect(c) !== null
+        ? [fact("Now", [inEffect(c) ? { text: "in effect" } : dimSeg("changed since: it has another value")])]
+        : []),
       ...contentLines(c.after),
       ...(title ? [fact("Was", [{ text: plain(c.before!.title) }])] : []),
       ...(c.state === "proposed" && c.after.kind !== "context"
@@ -189,7 +232,7 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
   };
 
   const renderDetail = () => {
-    const c = of === "history" ? change() : proposal();
+    const c = of === "history" ? change() : (proposal() ?? learnedSetting());
     const e = of === "list" ? entry() : null;
     detailP.name = c ? "Change" : "Entry";
     const lines = c ? changeLines(c) : e ? entryLines(e) : [[dimSeg("Nothing selected.")]];
@@ -259,12 +302,14 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
     detailP.focused = f === "detail";
     renderDetail();
     renderBar();
+    moved(true);
   };
   for (const [l, name] of [[list, "list"], [history, "history"]] as const) {
     l.onMove = () => {
       if (of === name) scroll = 0;
       renderDetail();
       renderBar();
+      moved();
     };
   }
 
@@ -274,17 +319,19 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
     const mine = ++asked;
     try {
       const id = project?.id;
-      const [known, log, workList, jobs] = await Promise.all([
+      const [known, log, workList, jobs, now] = await Promise.all([
         client.get<KnowledgeList>(`/knowledge${id ? `?project=${id}` : ""}`),
         client.get<KnowledgeChange[]>(`/knowledge/changes?scope=${scopeArg()}&limit=500`),
         id ? client.get<Work[]>(`/projects/${id}/works`) : [],
         id ? client.get<Job[]>(`/projects/${id}/jobs?limit=50`) : [],
+        id ? client.get<Settings>(`/projects/${id}/settings`).catch(() => null) : null,
       ]);
       // A newer one (another tab or project) is on its way.
       if (mine !== asked) return;
       ({ entries, proposed } = known);
       changes = log.filter((c) => c.state === "applied" || c.state === "rejected");
       works = new Map(workList.map((w) => [w.id, w]));
+      settings = now && typeof now === "object" && "agent" in now ? now : null;
       pruning = jobs.some((j) => j.type === "prune" && (j.state === "queued" || j.state === "leased" || j.state === "waiting"));
       connected = true;
     } catch (err) {
@@ -297,14 +344,20 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => void reload(), 250);
   };
-  const setTab = (i: number) => {
-    listP.setTab(i);
-    scroll = 0;
-    // The other scope's history isn't shown under this one's name meanwhile.
-    changes = [];
-    setFocus("list");
-    renderAll();
-    return reload();
+  const setTab = async (i: number) => {
+    holding++;
+    try {
+      listP.setTab(i);
+      scroll = 0;
+      // The other scope's history isn't shown under this one's name meanwhile.
+      changes = [];
+      setFocus("list");
+      renderAll();
+      await reload();
+    } finally {
+      holding--;
+    }
+    moved(true);
   };
   // Sends a change, then shows what's there now.
   const send = async (done: string, request: () => Promise<unknown>): Promise<boolean> => {
@@ -545,12 +598,56 @@ export function mountKnowledge({ renderer, client, parent, session, quit: _ }: S
     shown: () => {
       loaded = load();
     },
+    // The tab and the row the detail shows (of the list or its history), or the project panel.
+    place: () => {
+      const row = (of === "list" ? list : history).selected?.id;
+      const on = focus === "project" ? "project" : `${listP.tab}:${of}:${row ?? ""}`;
+      const state = { project: project?.id ?? null, focus, of, tab: listP.tab, list: list.selected?.id, history: history.selected?.id, scroll };
+      return { key: `${project?.id ?? ""}|${on}`, state, blank: focus !== "project" && !row };
+    },
+    restore: async (raw) => {
+      const s = raw as { project: string | null; focus: Focus; of: "list" | "history"; tab: number; list?: string; history?: string; scroll: number } | null;
+      await loaded;
+      if (!s) return;
+      if (s.project !== (project?.id ?? null) && s.project) {
+        session.projectId = s.project;
+        loaded = load();
+        await loaded;
+      }
+      if (listP.tab !== s.tab) await setTab(s.tab);
+      if (s.list) list.select(s.list);
+      if (s.history) history.select(s.history);
+      setFocus(s.of);
+      if (s.focus !== s.of) setFocus(s.focus);
+      scroll = s.scroll;
+      renderDetail();
+    },
+    say,
     open: async (t) => {
       await loaded;
+      // A change waiting for approval (what ! goes to): To review, on it.
+      if (proposed.some((c) => c.id === t.id)) {
+        holding++;
+        try {
+          await setTab(TABS.review);
+          list.select(t.id);
+          setFocus("list");
+        } finally {
+          holding--;
+        }
+        return moved(true);
+      }
       const e = entries.find((x) => x.id === t.id);
       if (!e) return say("that entry isn't in the list");
-      await setTab(e.kind === "limitation" ? TABS.limits : e.projectId ? TABS.project : TABS.global);
-      list.select(e.id);
+      holding++;
+      try {
+        await setTab(e.kind === "limitation" ? TABS.limits : e.projectId ? TABS.project : TABS.global);
+        list.select(e.id);
+        setFocus("list");
+      } finally {
+        holding--;
+      }
+      moved(true);
     },
     unmount: () => {
       follow.abort();

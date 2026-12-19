@@ -2,7 +2,7 @@
 // settings only once approved), a prune archives, and a restore brings it back.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { type AgentSpec, type Launcher, readExitCode } from "@factory/agent";
-import type { KnowledgeChange, KnowledgeEntry, KnowledgeList, Project, Settings } from "@factory/core";
+import type { KnowledgeChange, KnowledgeEntry, KnowledgeList, Project, RunLearned, Settings } from "@factory/core";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -124,7 +124,7 @@ test("what's learned reaches the next run; a script and a setting only once appr
       { scope: "project", kind: "context", title: "Seed before e2e", summary: "Before the e2e suite.", body: "Run `just seed` first.", jobs: ["development"], reason: "It failed without." },
       { scope: "project", kind: "script", title: "reset-fixtures.sh", summary: "Resets the fixtures.", body: script, jobs: [], reason: "Done by hand twice." },
     ],
-    settings: [{ key: "worktree.setup", value: "bun install", reason: "The worktree had no packages." }],
+    settings: [{ key: "worktree.setup", value: "touch ../setup-ran", reason: "The worktree had no packages." }],
   });
   await settle();
   const got = await list();
@@ -132,6 +132,10 @@ test("what's learned reaches the next run; a script and a setting only once appr
   expect(got.proposed.map((c) => c.after.title)).toEqual(["reset-fixtures.sh", "worktree.setup"]);
   const settings = () => read<Settings>(api(`/projects/${project.id}/settings`));
   expect((await settings()).worktree.setup).toBe("");
+  // What the run learned, each as it stands.
+  const runId = learn.dir.split("/").at(-1)!;
+  const learned = async () => (await read<RunLearned>(api(`/runs/${runId}/learned`))).changes.map((c) => `${c.after.title}:${c.state}`);
+  expect(await learned()).toEqual(["Seed before e2e:applied", "reset-fixtures.sh:proposed", "worktree.setup:proposed"]);
 
   const two = work("Two");
   const first = await run("development", two.id);
@@ -142,7 +146,9 @@ test("what's learned reaches the next run; a script and a setting only once appr
   daemon.db.works.setStatus(two.id, "cancelled");
 
   for (const c of got.proposed) expect((await api(`/knowledge/changes/${c.id}/approve`, {})).status).toBe(200);
-  expect((await settings()).worktree.setup).toBe("bun install");
+  expect((await settings()).worktree.setup).toBe("touch ../setup-ran");
+  // Approved shows once, as approved.
+  expect(await learned()).toEqual(["Seed before e2e:applied", "reset-fixtures.sh:approved", "worktree.setup:approved"]);
   // Approved again: it's decided.
   expect((await api(`/knowledge/changes/${got.proposed[0]!.id}/approve`, {})).status).toBe(409);
 
@@ -150,6 +156,8 @@ test("what's learned reaches the next run; a script and a setting only once appr
   end(first.dir, null);
   await settle();
   const second = await run("development", work("Three").id);
+  // The approved setup ran in the worktree, made before it changed, before Development started.
+  expect(existsSync(join(second.cwd, "..", "setup-ran"))).toBe(true);
   const path = second.systemPrompt.match(/- (\/\S+reset-fixtures\.sh): Resets/)![1]!;
   expect(readFileSync(path, "utf8")).toBe(script);
   expect((second.claude.settings as { permissions: { allow: string[] } }).permissions.allow).toContain(`Bash(${path})`);

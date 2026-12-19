@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  givenTo,
   hasSecret,
   type KnowledgeChange,
   type KnowledgeContent,
@@ -37,7 +38,7 @@ test("a restore puts entries and settings back; later ones are archived, proposa
   expect(planKnowledgeRestore(changes, 5)).toEqual([]);
 });
 
-test("a run gets pinned entries first, then its project's, up to the cap; never limitations or others' entries", () => {
+test("a run gets limitations first, then pinned entries, then its project's, up to the cap; never others' entries", () => {
   const body = "x".repeat(100);
   const entries = [
     entry("global", { projectId: null, body, updatedAt: 9 }),
@@ -51,8 +52,8 @@ test("a run gets pinned entries first, then its project's, up to the cap; never 
     entry("script", { kind: "script" }),
   ];
   const got = selectForRun(entries, { job: "planning", projectId: "p", cap: 230 });
-  expect(got.context.map((e) => e.id)).toEqual(["pinned", "mine"]);
-  expect(got.more.map((e) => e.id)).toEqual(["global"]);
+  expect(got.context.map((e) => e.id)).toEqual(["limit", "pinned"]);
+  expect(got.more.map((e) => e.id)).toEqual(["mine", "global"]);
   expect(got.scripts.map((e) => e.id)).toEqual(["script"]);
   // Learn gets only what names it.
   expect(selectForRun(entries, { job: "learn", projectId: "p" }).context.map((e) => e.id)).toEqual(["learn-only"]);
@@ -144,4 +145,20 @@ test("a prune answer touches only its shortlist; a merge keeps one entry and arc
 test("the answer's JSON schema has no $schema, as claude's --json-schema needs", () => {
   expect(learnJsonSchema()).toMatchObject({ type: "object" });
   expect(learnJsonSchema().$schema).toBeUndefined();
+});
+
+test("givenTo is the steps whose agents get an entry, as runs are given them", () => {
+  expect(givenTo(content())).toEqual(["work-creation", "planning", "development", "testing"]);
+  expect(givenTo(content({ jobs: ["learn", "planning"] }))).toEqual(["planning", "learn"]);
+  // Only the steps with Bash run scripts.
+  expect(givenTo(content({ kind: "script" }))).toEqual(["development", "testing"]);
+  expect(givenTo(content({ kind: "script", jobs: ["planning"] }))).toEqual([]);
+  expect(givenTo({ ...content({ jobs: ["prune"] }), preset: true })).toEqual(["prune"]);
+  // A limitation reaches the steps it names, so they plan around it.
+  expect(givenTo(content({ kind: "limitation", jobs: ["planning"] }))).toEqual(["planning"]);
+  expect(givenTo(content({ archived: true }))).toEqual([]);
+  expect(givenTo(settingContent("agent.testCommand", ""))).toEqual([]);
+  // What givenTo says is what a run of that step is given.
+  const e = entry("x", { jobs: ["testing"] });
+  for (const job of ["planning", "testing"] as const) expect(selectForRun([e], { job, projectId: "p" }).context.length > 0).toBe(givenTo(e).includes(job));
 });

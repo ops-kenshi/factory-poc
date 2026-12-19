@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite";
-import type { Card } from "@factory/core";
+import { type Card, cardBudget } from "@factory/core";
 
 // The fields of a ClickUp task the store keeps as columns. The whole task is kept in raw_json too.
 export interface CardInput {
@@ -28,6 +28,8 @@ type Row = {
   triage_note: string | null;
   work_number: number | null;
   tags_json: string | null;
+  budget_text: string | null;
+  fields_json: string | null;
 };
 
 const tagNames = (json: string | null): string[] => {
@@ -55,7 +57,20 @@ const toCard = (r: Row): Card => ({
   triageNote: r.triage_note,
   workNumber: r.work_number,
   tags: tagNames(r.tags_json),
+  budgetUsd: cardBudget(r.budget_text, parseFields(r.fields_json)),
 });
+
+const parseFields = (json: string | null): unknown => {
+  try {
+    return JSON.parse(json ?? "null");
+  } catch {
+    return null;
+  }
+};
+
+// Where a card's budget is read from (cardBudget): its description's start, and its custom fields.
+export const BUDGET_TEXT = `substr(COALESCE(NULLIF(json_extract(raw_json, '$.text_content'), ''), json_extract(raw_json, '$.description'), ''), 1, 2000)`;
+export const budgetOfRow = (r: { budget_text: string | null; fields_json: string | null }) => cardBudget(r.budget_text, parseFields(r.fields_json));
 
 // "status": stored, but only the status (and the times that move with it) changed, as when factory moves a card; or
 // the update is factory's own (its date_updated is the one factory's last change left: see touched()).
@@ -73,7 +88,8 @@ export function cardsRepo(sqlite: Database) {
     CASE WHEN ${triaged} THEN triage_note END AS triage_note,
     (SELECT MIN(w.number) FROM work_cards wc JOIN works w ON w.id = wc.work_id
       WHERE wc.project_id = cards.project_id AND wc.card_id = cards.id AND w.status != 'cancelled') AS work_number,
-    json_extract(raw_json, '$.tags') AS tags_json`;
+    json_extract(raw_json, '$.tags') AS tags_json,
+    ${BUDGET_TEXT} AS budget_text, json_extract(raw_json, '$.custom_fields') AS fields_json`;
   return {
     // Stores a task if it is new, or newer than the stored copy (by date_updated), or was marked gone.
     upsert(projectId: string, task: CardInput, now = Date.now()): UpsertResult {

@@ -5,13 +5,13 @@
 // Exit codes: 0 done, 1 failed, 2 wrong arguments, 3 the daemon can't be reached.
 import { DaemonError, daemonClient, type MachineConfig } from "@factory/core";
 import { unreachable } from "../service.ts";
-import { api, daemon, project } from "./daemon.ts";
+import { api, daemon, gh, project } from "./daemon.ts";
 import { checkArgs, type Command, Ctx, type Env, Failed, parseArgs, type Thing, UsageError } from "./kit.ts";
 import { knowledge, snapshot } from "./knowledge.ts";
 import { settings } from "./settings.ts";
 import { card, job, work } from "./work.ts";
 
-const THINGS: Record<string, Thing> = { work, job, card, settings, knowledge, snapshot, project, daemon };
+const THINGS: Record<string, Thing> = { work, job, card, settings, knowledge, snapshot, project, daemon, gh };
 
 const optionText = (o: string) => (o.endsWith("=") ? `[--${o.slice(0, -1)} …]` : `[--${o}]`);
 const usageOf = (path: string, c: Command) => [path, c.args, ...(c.options ?? []).map(optionText)].filter(Boolean).join(" ");

@@ -60,6 +60,11 @@ export const statePaths = (home: string) => ({
   cleared: join(home, "cleared"),
   // Copies of the db, made before new code is loaded.
   backups: join(home, "backups"),
+  // GitHub, for what gh can't do (uploading a PR's images): a browser profile signed into it (mode 0700), the links of
+  // images already uploaded, and what a failed upload's page had.
+  browser: join(home, "gh", "browser-profile"),
+  uploads: join(home, "gh", "uploads.json"),
+  uploadDebug: join(home, "gh", "upload-debug"),
 });
 
 export function readConfigFile(env: Env = process.env): ConfigFile {

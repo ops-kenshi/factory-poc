@@ -126,6 +126,27 @@ export const daemon: Thing = {
   },
 };
 
+// The sign-in waits for a person, up to 5 minutes.
+const SIGN_IN_MS = 330_000;
+
+export const gh: Thing = {
+  login: {
+    says: "sign into GitHub in a browser window, for uploading the images in factory's PRs",
+    async run(c) {
+      c.env.progress("Sign into GitHub in the browser window that opens (up to 5 minutes)…");
+      await c.client.post("/gh/login", {}, SIGN_IN_MS);
+      return done("Signed into GitHub for image uploads", { signedIn: true });
+    },
+  },
+  logout: {
+    says: "forget that sign-in: deletes its browser profile",
+    async run(c) {
+      const r = await c.client.post<{ signedOut: boolean }>("/gh/logout", {});
+      return done(r.signedOut ? "Signed out: the browser profile is deleted" : "It wasn't signed in", r);
+    },
+  },
+};
+
 export const project: Thing = {
   list: {
     says: "the projects",

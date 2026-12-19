@@ -28,6 +28,22 @@ describe("migrations", () => {
     expect(db.sqlite.query<{ user_version: number }, []>("PRAGMA user_version").get()!.user_version).toBe(MIGRATIONS.length);
     db.close();
   });
+
+  test("9 takes the run it continued off a continued run's cost, only when that one started its conversation", () => {
+    const db = open();
+    const q = (sql: string) => db.sqlite.run(sql);
+    q("PRAGMA foreign_keys = OFF");
+    const run = (id: string, cost: number | null, from: string | null, forked = 0) =>
+      q(`INSERT INTO runs (id, job_id, attempt, outcome, dir, started_at, cost_usd, continues_run, forked) VALUES ('${id}', 'j', 1, 'succeeded', '/d', 0, ${cost}, ${from ? `'${from}'` : "NULL"}, ${forked})`);
+    run("plan", 0.454161, null);
+    run("dev", 0.7593994, "plan");
+    run("retry", 0.9, "dev"); // continues a continued run: left alone
+    run("fork", 0.5, "plan", 1); // a copy: left alone
+    db.sqlite.run(MIGRATIONS[8]!);
+    const cost = (id: string) => db.sqlite.query<{ c: number }, [string]>("SELECT cost_usd c FROM runs WHERE id = ?").get(id)!.c;
+    expect(cost("dev")).toBeCloseTo(0.3052384, 7);
+    expect([cost("plan"), cost("retry"), cost("fork")]).toEqual([0.454161, 0.9, 0.5]);
+  });
 });
 
 describe("cards", () => {

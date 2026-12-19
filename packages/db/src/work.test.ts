@@ -56,7 +56,19 @@ test("jobs dedupe, claim into free slots, and release their lease when the run e
   expect(db.jobs.lease(a.id)).toBeNull();
   expect(db.jobs.getRun(first.run.id)).toMatchObject({ outcome: "succeeded", costUsd: 0.01, tokens: { output: 5 } });
   db.jobs.setState(a.id, "succeeded");
-  expect(db.jobs.claim("me", { agent: 1, shell: 2 }, opts)!.job.dedupeKey).toBe("k2");
+  const second = db.jobs.claim("me", { agent: 1, shell: 2 }, opts)!;
+  expect(second.job.dedupeKey).toBe("k2");
+  // A copied conversation's id is only known from the run's result; a result without one keeps the id it started with.
+  db.jobs.runStarted(second.run.id, { sessionId: null, continues: { runId: first.run.id, copy: true } });
+  expect(db.jobs.getRun(second.run.id)!.continues).toEqual({ runId: first.run.id, copy: true });
+  expect(db.jobs.getRun(first.run.id)!.continues).toBeNull();
+  db.jobs.finishRun(second.run.id, { outcome: "succeeded", sessionId: "copy" });
+  expect(db.jobs.getRun(second.run.id)!.sessionId).toBe("copy");
+  db.jobs.enqueue({ projectId: pid, type: "work-creation", maxAttempts: 2, dedupeKey: "k3" });
+  const third = db.jobs.claim("me", { agent: 2, shell: 2 }, opts)!;
+  db.jobs.runStarted(third.run.id, { sessionId: "started" });
+  db.jobs.finishRun(third.run.id, { outcome: "failed" });
+  expect(db.jobs.getRun(third.run.id)!.sessionId).toBe("started");
 });
 
 test("a job not yet due waits, and expired leases are listed", () => {
@@ -98,4 +110,18 @@ test("a card carries its ClickUp tags' names", () => {
   db.cards.upsert(pid, task("u", "to do", 1));
   expect(db.cards.get(pid, "t")!.tags).toEqual(["frontend", "needs more info"]);
   expect(db.cards.get(pid, "u")!.tags).toEqual([]);
+});
+
+test("a card's budget is read from its description or a Budget field, and a work adds up its cards' as they are now", () => {
+  db.cards.upsert(pid, { ...task("m1", "ready for ai", 1), text_content: "MER-001 · agents: 1 · budget: 3 USD · deliver: PR" } as ReturnType<typeof task>);
+  db.cards.upsert(pid, { ...task("m2", "ready for ai", 1), custom_fields: [{ name: "Budget", type: "currency", value: "4.5" }] } as ReturnType<typeof task>);
+  db.cards.upsert(pid, task("m3", "ready for ai", 1));
+  expect(["m1", "m2", "m3"].map((id) => db.cards.get(pid, id)!.budgetUsd)).toEqual([3, 4.5, null]);
+  const w = db.works.create(pid, { title: "W", summary: "s", rationale: "", cards: ["m1", "m2", "m3"].map((cardId) => ({ cardId, part: null })), contextSnapshot: "" });
+  expect(w.budget).toEqual({ usd: 7.5, cards: 2 });
+  // The card changes: the work's budget follows at once.
+  db.cards.upsert(pid, { ...task("m1", "ready for ai", 2), text_content: "MER-001 · budget: 5 USD" } as ReturnType<typeof task>);
+  expect(db.works.get(w.id)!.budget).toEqual({ usd: 9.5, cards: 2 });
+  const none = db.works.create(pid, { title: "N", summary: "s", rationale: "", cards: [{ cardId: "m3", part: null }], contextSnapshot: "" });
+  expect(none.budget).toEqual({ usd: null, cards: 0 });
 });

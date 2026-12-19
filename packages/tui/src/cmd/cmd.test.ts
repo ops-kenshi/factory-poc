@@ -89,6 +89,9 @@ test("the project is the only one, then the one whose repo you're in, then the o
 });
 
 test("run all starts the pending works, retries the waiting ones and leaves the rest", async () => {
+  // The retried job fails at once (no worktree): no learn run after it, which would outlive the test.
+  expect((await sf("settings", "set", "knowledge.learn", "false")).code).toBe(0);
+  posts = [];
   const pending = addWork("one");
   const stuck = addWork("two", "waiting");
   daemon.db.jobs.enqueue({ projectId: atlas.id, type: "development", workId: stuck.id, maxAttempts: 2, dedupeKey: "d" });

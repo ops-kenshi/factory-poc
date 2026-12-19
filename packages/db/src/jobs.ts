@@ -27,6 +27,8 @@ type RunRow = {
   exit_code: number | null;
   model: string | null;
   session_id: string | null;
+  continues_run: string | null;
+  forked: number;
   tmux_session: string | null;
   dir: string;
   tokens_json: string | null;
@@ -61,6 +63,7 @@ const toRun = (r: RunRow): Run => ({
   exitCode: r.exit_code,
   model: r.model,
   sessionId: r.session_id,
+  continues: r.continues_run ? { runId: r.continues_run, copy: !!r.forked } : null,
   tmuxSession: r.tmux_session,
   dir: r.dir,
   costUsd: r.cost_usd,
@@ -178,23 +181,24 @@ export function jobsRepo(sqlite: Database) {
     },
 
     // Sets what the run was started with (model, tmux session, session id).
-    runStarted(runId: string, f: { model?: string | null; tmuxSession?: string | null; sessionId?: string | null }): void {
+    runStarted(runId: string, f: { model?: string | null; tmuxSession?: string | null; sessionId?: string | null; continues?: Run["continues"] }): void {
       sqlite
-        .query("UPDATE runs SET model = ?, tmux_session = ?, session_id = ? WHERE id = ?")
-        .run(f.model ?? null, f.tmuxSession ?? null, f.sessionId ?? null, runId);
+        .query("UPDATE runs SET model = ?, tmux_session = ?, session_id = ?, continues_run = ?, forked = ? WHERE id = ?")
+        .run(f.model ?? null, f.tmuxSession ?? null, f.sessionId ?? null, f.continues?.runId ?? null, f.continues?.copy ? 1 : 0, runId);
     },
 
     // Closes a run and releases its job's lease. The job's next state is the dispatcher's to set.
     finishRun(
       runId: string,
-      f: { outcome: Exclude<RunOutcome, "running">; exitCode?: number | null; error?: string | null; costUsd?: number | null; tokens?: Record<string, number> | null },
+      // sessionId: the conversation's id as the run's result gives it, when it has one.
+      f: { outcome: Exclude<RunOutcome, "running">; exitCode?: number | null; error?: string | null; costUsd?: number | null; tokens?: Record<string, number> | null; sessionId?: string | null },
       now = Date.now(),
     ): Run | null {
       const run = getRun(runId);
       if (!run || run.outcome !== "running") return run;
       sqlite
-        .query("UPDATE runs SET outcome = ?, exit_code = ?, error = ?, cost_usd = ?, tokens_json = ?, finished_at = ? WHERE id = ?")
-        .run(f.outcome, f.exitCode ?? null, f.error ?? null, f.costUsd ?? null, f.tokens ? JSON.stringify(f.tokens) : null, now, runId);
+        .query("UPDATE runs SET outcome = ?, exit_code = ?, error = ?, cost_usd = ?, tokens_json = ?, session_id = COALESCE(?, session_id), finished_at = ? WHERE id = ?")
+        .run(f.outcome, f.exitCode ?? null, f.error ?? null, f.costUsd ?? null, f.tokens ? JSON.stringify(f.tokens) : null, f.sessionId ?? null, now, runId);
       sqlite.query("DELETE FROM leases WHERE job_id = ? AND run_id = ?").run(run.jobId, runId);
       return getRun(runId);
     },
@@ -208,8 +212,18 @@ export function jobsRepo(sqlite: Database) {
         .run(state, o.notBefore ?? null, o.lastError ?? null, o.resetAttempts ? 1 : 0, now, jobId);
     },
 
+    run(id: string): Run | null {
+      const r = sqlite.query<RunRow, [string]>("SELECT * FROM runs WHERE id = ?").get(id);
+      return r ? toRun(r) : null;
+    },
+
     runs(jobId: string): Run[] {
       return sqlite.query<RunRow, [string]>("SELECT * FROM runs WHERE job_id = ? ORDER BY attempt").all(jobId).map(toRun);
+    },
+
+    // The newest runs of any project, newest first.
+    recentRuns(limit = 10): Run[] {
+      return sqlite.query<RunRow, [number]>("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?").all(limit).map(toRun);
     },
 
     // Runs still marked running (after a restart, the runner looks at each).

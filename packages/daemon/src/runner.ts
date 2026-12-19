@@ -53,25 +53,40 @@ export function createRunner(o: {
   const active = new Map<string, { job: Job; run: Run; beatAt: number }>();
   // Runs being finished, or shell jobs running in this process.
   const busy = new Set<string>();
+  // Set when the daemon stops: a job still finishing then writes nothing (its db is closing); the next start recovers it.
+  let stopped = false;
 
   const emitRun = (job: Job, run: Run, kind: "run.started" | "run.succeeded" | "run.failed", payload: Record<string, unknown> = {}) =>
     log.append({ kind, source: "runner", projectId: job.projectId, workId: job.workId, jobId: job.id, runId: run.id, payload: { type: job.type, attempt: run.attempt, ...payload } });
 
+  // What a run itself cost. A run that continues another's conversation is reported with the conversation's total, so
+  // the total the run it continues reported is taken off (that one's own report, which holds everything before it).
+  const ownCost = (run: Run, result: RunResult | null | undefined): number | null => {
+    const total = result?.costUsd ?? null;
+    if (total === null || !result?.cumulative || !run.continues) return total;
+    const from = db.jobs.run(run.continues.runId);
+    const before = from ? (readResult(from.dir)?.costUsd ?? from.costUsd ?? 0) : 0;
+    return Math.max(0, Math.round((total - before) * 1e7) / 1e7);
+  };
+
   // Ends a run: the handler's events and the run's outcome, in one transaction.
   const end = (job: Job, run: Run, verdict: Verdict, f: { exitCode?: number | null; result?: RunResult | null; lost?: boolean } = {}) => {
     active.delete(run.id);
+    if (stopped) return;
+    const costUsd = ownCost(run, f.result);
     db.tx(() => {
       const outcome = f.lost ? "lost" : verdict.ok ? "succeeded" : "failed";
       db.jobs.finishRun(run.id, {
         outcome,
         exitCode: f.exitCode ?? null,
         error: verdict.ok ? null : verdict.error,
-        costUsd: f.result?.costUsd ?? null,
+        costUsd,
         tokens: f.result?.tokens ?? null,
+        sessionId: f.result?.sessionId ?? null,
       });
       if (verdict.ok) {
         for (const e of verdict.events ?? []) log.append({ projectId: job.projectId, workId: job.workId, jobId: job.id, runId: run.id, ...e });
-        emitRun(job, run, "run.succeeded", { costUsd: f.result?.costUsd ?? null, ...verdict.summary });
+        emitRun(job, run, "run.succeeded", { costUsd, ...verdict.summary });
       } else emitRun(job, run, "run.failed", { error: verdict.error, lost: !!f.lost, ...(verdict.final ? { final: true } : {}), ...(verdict.refused?.length ? { refused: verdict.refused } : {}) });
     });
   };
@@ -95,7 +110,8 @@ export function createRunner(o: {
       const spec = await handler.prepare(job, run);
       if (!spec) return end(job, run, { ok: true, summary: { skipped: true } });
       const { tmuxSession } = await launcher.start(spec);
-      db.jobs.runStarted(run.id, { model: spec.claude.model, tmuxSession, sessionId: spec.claude.sessionId });
+      // A copy (fork) gets its id from Claude Code: it's saved when the run finishes.
+      db.jobs.runStarted(run.id, { model: spec.claude.model, tmuxSession, sessionId: spec.claude.fork ? null : (spec.claude.resume ?? spec.claude.sessionId ?? null), continues: spec.continues ?? null });
       const started = db.jobs.getRun(run.id)!;
       active.set(run.id, { job, run: started, beatAt: Date.now() });
       emitRun(job, started, "run.started", { tmuxSession, model: spec.claude.model });
@@ -189,13 +205,21 @@ export function createRunner(o: {
 
   return {
     tick: () => {
+      if (stopped) return;
       poll();
       claim();
+    },
+    stop: () => {
+      stopped = true;
     },
     recover,
     reap,
     closeFinished,
     active: () => [...active.values()].map((a) => a.run),
+    // Stops one job's running agent run (you stopped it): the next poll finds it lost.
+    killJob: (jobId: string) => {
+      for (const a of active.values()) if (a.job.id === jobId && a.run.tmuxSession) launcher.kill(a.run.tmuxSession);
+    },
     // Stops a work's agent runs: their tmux sessions end, so the next poll finds them lost.
     killWork: (workId: string) => {
       for (const a of active.values()) if (a.job.workId === workId && a.run.tmuxSession) launcher.kill(a.run.tmuxSession);

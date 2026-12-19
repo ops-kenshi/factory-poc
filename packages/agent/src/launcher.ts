@@ -15,6 +15,8 @@ export interface AgentSpec {
   // Folders put before the daemon's PATH.
   path?: string[];
   claude: Omit<ClaudeRun, "claude" | "systemPromptFile" | "settingsFile"> & { settings?: unknown };
+  // The earlier run whose conversation `claude.resume` names, kept with the run for the TUI.
+  continues?: { runId: string; copy: boolean };
 }
 
 export type RunState = { state: "running" } | { state: "exited"; exitCode: number } | { state: "lost" };

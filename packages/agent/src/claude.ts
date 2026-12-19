@@ -1,11 +1,17 @@
 // `claude -p` for factory's agent runs: the argv, and reading what a run left (its stream-json events and result).
 // Flags checked against Claude Code 2.1.341's --help; behaviour notes in docs/BASIC.md.
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 
 export interface ClaudeRun {
   claude: string;
-  sessionId: string;
+  // A new conversation with this id. Left out when `resume` is given.
+  sessionId?: string;
+  // Continues that conversation (same id), or with `fork` a copy of it under a new id Claude Code picks, so the
+  // original is left as it was. Its system prompt is the one recorded on its first request, not this run's file.
+  resume?: string;
+  fork?: boolean;
   // "default" (or empty) leaves the model to Claude Code.
   model: string;
   effort: string;
@@ -25,8 +31,7 @@ export function claudeArgs(r: ClaudeRun): string[] {
     "--output-format",
     "stream-json",
     "--verbose",
-    "--session-id",
-    r.sessionId,
+    ...(r.resume ? ["--resume", r.resume, ...(r.fork ? ["--fork-session"] : [])] : r.sessionId ? ["--session-id", r.sessionId] : []),
     ...(r.model && r.model !== "default" ? ["--model", r.model] : []),
     ...(r.effort ? ["--effort", r.effort] : []),
     ...(r.tools !== undefined ? ["--tools", r.tools] : []),
@@ -47,7 +52,10 @@ export interface RunResult {
   isError: boolean;
   text: string;
   structuredOutput: unknown;
+  // What Claude Code reports. For a resumed or forked conversation it can be the whole conversation's total, earlier
+  // runs included: then `cumulative` is true (its per-model counts are more than this run's own `usage`).
   costUsd: number | null;
+  cumulative: boolean;
   tokens: Record<string, number> | null;
   sessionId: string | null;
   durationMs: number | null;
@@ -56,6 +64,14 @@ export interface RunResult {
 }
 
 const num = (x: unknown) => (typeof x === "number" ? x : undefined);
+const sum = (rows: unknown[][]) => rows.flat().reduce<number>((a, x) => a + (num(x) ?? 0), 0);
+
+// Where Claude Code keeps a conversation started in `cwd`: ~/.claude/projects/<cwd with every character that isn't a
+// letter or digit as "-">/<id>.jsonl (CLAUDE_CONFIG_DIR in place of ~/.claude when set). Resuming looks there, so a
+// conversation can only be continued from the same folder.
+export function sessionFile(cwd: string, id: string): string {
+  return join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"), `${id}.jsonl`);
+}
 
 // The `result` line of a run's events.jsonl (the last one), or null when there is none.
 export function readResult(dir: string): RunResult | null {
@@ -84,6 +100,7 @@ export function readResult(dir: string): RunResult | null {
       text: typeof j.result === "string" ? j.result : "",
       structuredOutput: j.structured_output ?? null,
       costUsd: num(j.total_cost_usd) ?? null,
+      cumulative: sum(Object.values(j.modelUsage ?? {}).map((m: any) => [m?.inputTokens, m?.outputTokens, m?.cacheReadInputTokens, m?.cacheCreationInputTokens])) > sum([Object.values(tokens)]),
       tokens: Object.keys(tokens).length ? tokens : null,
       sessionId: typeof j.session_id === "string" ? j.session_id : null,
       durationMs: num(j.duration_ms) ?? null,

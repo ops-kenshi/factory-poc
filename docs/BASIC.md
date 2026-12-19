@@ -12,7 +12,7 @@ Results of the M0 spikes from the v0 plan, run on 2026-12-10 with Claude Code 2.
 
 **What this means for the design:** the stage runs can't rely on permission rules to keep Claude from committing, pushing or running arbitrary commands. Containment is Claude Code's sandbox, and the daemon has to check the results itself:
 - After Development and Testing, the daemon compares `HEAD` with the commit it recorded before the run. If Claude committed, the daemon keeps the changes and makes its own commits from them (a soft reset to the recorded commit, then the normal commit).
-- The Testing gate stays a command the daemon runs itself, outside the sandbox.
+- The Testing gate stays a command the daemon runs itself, outside the sandbox. It runs when the plan's test plan wants the project's test command; when it says `Test command: skip`, the cards' own checks in the Testing report are the test.
 - **Open:** whether the sandbox blocks `git push` and `gh` (its warning says it hides SSH and AWS credentials by default). Test this before M6.
 
 **Changed since, seen on 2026-12-17 with Claude Code 2.1.351:** permission rules are enforced now, with the sandbox still on. In 8 real Development runs, every command needing an approval was refused (`This command requires approval`) and listed in the result's `permission_denials`. `npm --version`, `npm install` and `nvm use` were refused, while `node --version` ran. Factory reads that list (see "Commands a run isn't allowed" in `FEATURES.md`). The daemon's own checks above stay, as this depends on the version. **Open:** whether the sandbox's network rules let `npm install` reach the registry once it's allowed.

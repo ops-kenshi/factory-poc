@@ -28,6 +28,7 @@ These state colours are taken from cards:
 | border at rest | unfocused panels | the foreground, dimmed |
 | toggle on | badge background | lime, `#a3e635`, bold black text |
 | search match | matched text | bold black on yellow |
+| chart parts | a split bar's parts, told apart by hue | `theme.series`: blue, gold, purple, cyan, pink, green, orange, grey |
 
 The quiet cursor is the foreground at **14%** on a focused list and **6%** on an unfocused one.
 
@@ -43,9 +44,11 @@ The quiet cursor is the foreground at **14%** on a focused list and **6%** on an
 - **The focused section grows.** Stacked sections share the height 1:1. The focused one takes 3, so moving focus flips the ratio (`flexGrow` in OpenTUI).
 - **A bar at the bottom**, one plain row with no background of its own:
   - **left:** the keys for whatever is focused, dimmed;
-  - **right:** state: each toggle as a badge, then the active filter in brackets (`[ machine-01 ]`).
+  - **right:** state: each toggle as a badge, then the active filter in brackets (`[ machine-01 ]`);
+  - **right-most, on every screen:** Claude's usage limits as the Claude Code status line has them, `[29% 3hrs 2mins] 18% 5 days 21hrs`: the 5-hour window in dim brackets, then the weekly one, each how much is used, then dim the time until it resets. The share is green, blue, yellow, orange or red by fifths (0-19% green … 80%+ red). They're what the factory's newest run that reported them saw (Claude's `rate_limit_event`, served as `/usage`), asked every minute; past a reset a window says dim `reset` until a run sees it again. Nothing when no run has.
 - **Toggle badges** have no ON/off word. Off is the plain dimmed name with no background. On is bold black on lime. "Wanted but not in effect yet" is bold black on amber, so it never passes for on.
 - **An error that blocks the screen** goes first in the bar, in bold red (`daemon not connected: …`).
+- **What needs you** is the one row above the panels, on every screen, and only while there's something (`shell.ts`, from `GET /needs-you` every 5 s): bold amber `▲ 2 things need you`, the first one in amber, dim `+1 more`, then the key dim (`! go there`). It's the one exception to "panels, not chrome": a work that can't go on without you mustn't wait for you to look.
 
 ## Sidebar
 
@@ -65,6 +68,16 @@ The TUI's screens, in order: Factory, Snapshots, Knowledge, Logs, Status, Keyboa
 - **While a popup is open** `ctrl+s` does nothing, like the other screen keys.
 - **Screens are kept** once opened: hidden, as you left them. They share the project you're on.
 - **Logs** is the daemon's log file, followed until you scroll up. **Status** is what `<alias> status` prints, refreshed every 3 s.
+
+## History
+
+`ctrl+i` goes back to where you were and `ctrl+o` forward again, like a browser's back and forward (`tui` `history.ts`, kept by `shell.ts`). One history for the whole TUI, across screens, in memory: closing the TUI forgets it, and the daemon never sees it.
+
+- **A step** is a jump or a selection. A jump is one at once: enter on a reference, a search result, a panel key, a list's tab in Knowledge, a screen from search. A selection (a card, work, job, footprint or entry in a list, a screen in the sidebar) is one once the cursor rests 500 ms, so `j j j` through a list is one step.
+- **The same thing looked at another way** (the detail focused, another detail tab, the References cursor, the scroll) isn't a step: it's kept with the place, so back returns to it as you left it.
+- **Back** puts it back: the screen, the project, each panel's tab and row, the focus, the detail's tab, scroll and References cursor. One that's gone since says so in the bar.
+- **Two stacks**, 200 deep: back pushes where you are onto forward; a new step clears forward. With nowhere to go the bar says `nothing to go back to` / `forward to`. The main screen's bar shows `ctrl+i/o back/forward` while there is somewhere.
+- **`ctrl+i` isn't `tab`** only in a terminal that sends modified keys as they are (`full-keys.ts`; tmux with `extended-keys`, Ghostty, Kitty). Elsewhere it arrives as `tab` and does what tab does; rebind back on the Keyboard screen.
 
 ## Search
 
@@ -96,6 +109,7 @@ The TUI's screens, in order: Factory, Snapshots, Knowledge, Logs, Status, Keyboa
 - Rounded borders (`borderStyle: "rounded"`). Dim foreground at rest, green while focused (`focusedBorderColor`).
 - **State overrides focus.** An amber heavy border (`borderStyle: "heavy"`) while something waits for an answer, such as a client's approval box.
 - **Widgets inside a bordered panel have no border of their own.** The panel shows focus, not the widget.
+- **A sidebar inside a panel** (a work's Phases) is split off by a line the panel draws (`Panel.divider`), joined to the rule above it (`┬`) and the bottom border (`┴`), in the border's colour. Its selected row is black and bold on the border's colour, from the left border to the line, with `▐` and `▌` drawn into both so the block merges with them, as the search's active filter merges with its two lines. When the part beside it takes the focus (`Panel.region`, a phase's log), that part is outlined in green, joined into the line, the rule and the borders, and the rest of the panel's border goes dim green (`theme.focusDim`).
 
 ### Titles and tabs on the border
 
@@ -105,8 +119,13 @@ The TUI's screens, in order: Factory, Snapshots, Knowledge, Logs, Status, Keyboa
 
 - **Name:** bold, on the left of the top border. When a key jumps to the panel, the name starts with that key, `[1]─Sessions`, with the `─` in the border's colour. The detail panel is `0`, the others count from `1`.
 - **Factory's main screen:** `[1]─Project` is a one-row panel at the top of the left column, like lazygit's Status panel: the project, `→` its ClickUp folder, and its repo dim. It doesn't grow when focused, and `enter` opens the project list. Below it are `[2]─Jobs`, `[3]─Works` and `[4]─Cards`; the detail is `[0]`.
+- **A list's filter (Jobs, Works, Cards):** `/` filters the focused list, apart from `ctrl+p`'s search, which goes anywhere. What's typed goes after the panel's name in green, `Jobs /test`, bold with a `▏` while it's typed in; every word must match the row (its code, title, status or result), in any order and any case, and matches are marked as in "Search". While typing, `ctrl+n/p` (or `↓`/`↑`) move, `ctrl+w` deletes a word, `enter` keeps the filter and `esc` clears it. Kept, it stays while you're in other panels; `esc` clears it only in the list that has it. The footer says `shown of total`; with none left, `Nothing matches /term.`. Going to a row the filter hides (a reference, a search result) clears it.
 - **Works (`[3]`):** `Pending` is lowest number first, as that's the order to do them in. `Active` and `Done` are newest first.
-- **Jobs (`[2]`):** two tabs, `Pending` (the default: queued, running, waiting to retry) and `Finished` (succeeded, failed, cancelled), switched with `[`/`]` while it's focused. While it isn't focused it's as tall as its tab's list (up to 4 rows), or one dim `Nothing pending.` / `No finished jobs yet.` row; focused, it grows. The footer counts the tab's jobs (`3 pending`, `12 recent`). A row is the job (`Grouping · 9 cards`, `Planning · WO-3`), its mark (spinner, `✓`, red `✗`, amber `?` for a retry), and a dim result where there's one (`0 works · 7 need info · 2 ignored`). Its detail has Overview (the result, Claude session or in the daemon, the runs with time, cost and tmux session), Log (the last run's output) and, for a Claude job, Prompt (what its last run was given: the prompt, then the system prompt under a rule); moving to another job keeps the tab where it has it; `a` attaches to the session while tmux still has it, `r` retries a failed job.
+- **Jobs (`[2]`):** two tabs, `Pending` (the default: queued, running, waiting to retry) and `Finished` (succeeded, failed, cancelled), switched with `[`/`]` while it's focused. While it isn't focused it's as tall as its tab's list (up to 4 rows), or one dim `Nothing pending.` / `No finished jobs yet.` row; focused, it grows. The footer counts the tab's jobs (`3 pending`, `12 recent`). A row is the job (`Grouping · 9 cards`, `Planning · WO-3`), its mark (spinner, `✓`, red `✗`, amber `?` for a retry), and a dim result where there's one (`0 works · 7 need info · 2 ignored`). Its detail has Overview (the result, Claude session or in the daemon, its cost against its work's budget as "Split bars" says, the runs with time, cost and tmux session), Log (the last run's output) and, for a Claude job, Prompt (what its last run was given: the prompt, then the system prompt under a rule); moving to another job keeps the tab where it has it; `a` attaches to the session while tmux still has it, `g` retries a failed job.
+- **Card Overview**, as cards' Details: the header is the status pill, the code and name bold (`DEMO-1 · Export button…`), then dim its priority, list and assignees, with its link dim on the line under it. Then its fields, a name (dim) and its value a row: `Step`, `Work`, `Tags`, `Budget`, `Start` and `Due` when set, its custom fields that are set, `Updated`. Then, a rule joined to the border between each: its description, its subtasks (`Subtasks 1/3`, a dim `•` row each with its status dim at the right, dim once done) and its checklists (`☑`/`☐`). The description, subtasks, checklists and custom fields aren't in a synced card: the daemon reads them from ClickUp when the cursor rests on the card (`GET /projects/:id/cards/:card/detail`), with its comments, and again when it changes. `Loading the description…` until then; red `Details unavailable: …` when it can't be read.
+- **Descriptions** are ClickUp's Markdown, drawn as comments are (`tui-kit` `markdown.ts`, parsed by `Bun.markdown`): headers bold, bold, italic, strike, links underlined, inline code and code blocks dim, list items after a dim `•`, `1.`, `☑` or `☐` (nested two cells in), quotes after a dim `│`, tables in columns with the header bold over a dim rule. A wrapped list item or quote starts its next rows under its text (`wrapSegs`' `cont`). An image in it is drawn as a comment's picture.
+- **Blockers** (a work's, a job's and a card's Overview): the works it builds on, above References and in the same style and cursor: a dim `Blockers` line, then a `work` row each with how it stands as the label (`waiting`, `in review`, `merged`) and the waiting mark while it isn't delivered. A job shows its work's, a card its work's (a card's has no References under them).
+- **References** (a work's and a job's Overview): a dim `References` line, then a row each, like a list's: what it is dim (`card`, `work`, `job`, `PR`), its title, a dim label (a card's part of the work or its status, a job's result or state) and its mark on the right. A work's are its cards, its PR, then its jobs, newest first: each job by its phase as a pill in its stage's colour in the cost bar, every pill as wide as the widest with its label centred ("Split bars"; grey for one that isn't Claude's, such as Move cards or Worktree), then dim when it was made; a job's are its work and the work's cards, or for one without a work (grouping, needs-info) the cards it was given. While the detail is focused `j/k` move from one to the next (the list jumps too), scrolling only as far as it takes to show it, and `enter` goes to it: the card, work or job selected in its panel (on a tab that has it), a PR in the browser. `o` opens the one under the cursor in the browser. The cursor row has the quiet background across the panel, fainter while the detail isn't focused; a pill keeps its own. Where there are none, `j/k` scroll the detail.
 - **Card tags:** a `Tags` row in the card's Overview, each tag a pill: amber for the needs-info tag (it waits on someone), grey for the others; dim `none` when there are none. ClickUp's own tag colours aren't used (colours come from the theme).
 - **Card comments:** the card detail's second tab is `Comments`, `Comments (n)` once the card has any. They're read when the cursor rests on a card (and again when the tab is opened), newest first, like cards' thread: the author bold cyan on the left, the date and how long ago dim on the right, the text under it, a rule between two joined to the panel's border like the header's (`├───┤`, `Panel.textRules`) with no blank rows around it, `end of thread` at the end. Its text keeps the formatting it has in ClickUp (the daemon reads the comment's rich text): bold, italic, strike, links underlined, inline code and code blocks dim, list items with a dim `•`, `1.`, `☑` or `☐` (indented by level), headers bold, quotes after a dim `│`. Factory's own comments are posted with that formatting (its `[factory]` mark and what to do bold, the questions a list), so they read the same in ClickUp. `J/K` scroll it (and `j/k` in the panel).
 - **Comment pictures** (`tui-kit` `image.ts`, as cards does them): under a comment's text, each image is a dim `[image]` line with its name, then the picture **centred**. Where the terminal does Kitty graphics (Ghostty, Kitty; inside tmux, the terminal tmux's client is), it's drawn as cards and yazi draw them: **Kitty Unicode placeholders** (`tui-kit` `kitty.ts`). The image is sent once (through tmux's passthrough, switched on for the pane) with a virtual placement, and its rows are written as placeholder text, so it scrolls, sits under popups and goes with its pane like any text. Elsewhere OpenTUI draws it over blank rows (Sixel, else coloured half cells). `FACTORY_IMAGES=kitty` or `=opentui` overrides the choice. Its size follows cards' `_fit` (`fitImage`): its own pixels in cells, no wider than the text, no taller than the panel less the comment's name line and the `[image]` line, and no narrower than a quarter of the width (12 columns at least), scaled as a whole. It's cut to the rows in view as the panel scrolls. `loading…` while it downloads (through the daemon); dim `couldn't show it: …` when it can't be read; the name only when the card has no copy that downloads.
@@ -168,6 +187,28 @@ The TUI's screens, in order: Factory, Snapshots, Knowledge, Logs, Status, Keyboa
 
 For works: `pending` is `·` with an orange `--` time cell, `active` is the spinner, `waiting` is `?`, `delivered` is `✓`, `cancelled` is `–`. A failed job is `✗`.
 
+## Split bars
+
+Money is drawn like GitHub's languages bar (`tui-kit` `meter.ts`, `tui` `costs.ts`): one row of `━` as wide as the text, cut into parts as wide as their share, each in its own colour from `theme.series` (the one place colour isn't a state), then a legend packed into rows: `● name $amount share`, the dot in the part's colour, the name bold, the rest dim.
+
+```
+Budget      $9 · from 2 of its 3 cards
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+● MER-1 $3 33%  ● MER-2 $6 67%  ● MER-3 no budget
+
+Cost        $4.50 · 50% of the budget
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+● Planning $1.50 33%  ● Development $3 67%  ● Left $4.50
+Tokens      1k in · 2.5k out · 200k cache read
+```
+
+- **A part above 0 gets a cell** however small; the cells add up to the width by largest remainder.
+- **Against a budget**, the bar stands for the budget: the parts take their share of it and what's left is a faint track (`theme.quiet`), `Left` in the legend without a share. Over budget there's no track, and the total is red.
+- **A work's budget** is what its cards say, added up (a `budget: 5 USD` line in the description or a custom field named Budget; it follows its cards as they sync), split by card when it has more than one. A card that says none is in the legend only, dim: `● MER-3 no budget`. None at all: a dim `none` with how to add one.
+- **A work's cost** is split by stage (two Planning jobs are one part), in the stages' order, each stage always in the same colour; the shares are of the cost. `Cost` says how much of the budget that is: amber from 80%, red past 100%.
+- **A job's cost** (any job of Claude's, finished or not) is against its work's budget: `This job` in its stage's colour, `Rest of WO-n` dim, `Left` the track; the shares are of the budget. A job without a work has its `Cost` and `Tokens` rows only.
+- **`Tokens`** under each: the runs' tokens by kind (in, out, cache read, cache write). A run's cost and tokens come when it ends; until then `Cost` says so.
+
 ## Detail headers
 
 The top of a detail panel says what's selected, like lazygit's PR header:
@@ -185,7 +226,8 @@ The top of a detail panel says what's selected, like lazygit's PR header:
 
 ## Detail content
 
-- **Agent output:** Claude's text in the plain foreground. Tool calls and action files dim, with their mark. Prompts from the host or from a result in a dim label line.
+- **Agent output:** Claude's text in the plain foreground. Tool calls and action files dim, with their mark. Prompts from the host or from a result in a dim label line. A Log tab (and a work's Phases tab) draws Claude's own text as Markdown, as a description is, and each other line in the colours its tmux pane shows (`tui-kit` `ansi.ts`: the pane formatter's codes, mapped onto the theme: red failure, green the focus green, yellow amber, dim dim).
+- **A prompt** (a job's Prompt tab: the prompt and the system prompt) is Markdown, drawn as a description is, under a bold green title. So is a work's Plan tab.
 - **Command output:** each line's text, with the `HH:MM:SS` time right-aligned and dim. Exit code 0 in bold green, anything else in bold red.
 - **Nothing to show:** a single dim sentence saying why and where to look (`No session yet. /new starts one.`).
 
@@ -210,9 +252,9 @@ Every popup uses the same box: pick lists, questions, the client's approval (com
 - **Editing in the detail box** (`Modals.docked`): settings' box shows the section's fields as its form lists them (label, value dim), and `enter` ("edit") edits them there: the list stays where it was, unfocused (dim border, no key row, `▶` still on the section), and the form, its text fields, pickers, messages and the saving spinner all open in the box under it, focused. Save or esc gives the list back. The ClickUp folder row is the exception: the folder browser is too wide for the box, so it and the statuses form after it open as popups.
 - **Screen keys are off while a popup is up**, apart from quit.
 - **List jumps** (`tui-kit` `keymap.ts`), as in vim, wherever `j/k` move a cursor (the main screen's lists and the card's comments, the snapshot screen's footprints, every pick list and the tree): `gg` to the top, `G` to the bottom, `ctrl+d` / `ctrl+u` five rows down / up. A first `g` waits 400 ms for the second; on the main screen a lone `g` still means go on a work, a moment later. Not in a filter or text field, where letters are typed (`ctrl+u` clears a text field).
-- **Tree** (`Modals.tree`), like lazygit's file tree, for anything picked from a hierarchy: one column, up to 110 wide. Each item is a row indented two cells per level, with a dim `▼` (its children shown under it) or `▶` (hidden) before an item that has children, then its icon (`tui-kit` `icons.ts`, Nerd Font only), its name, and its tag dim at the row's right edge (`git · main`, `2 lists`). Items you can't pick are dim. The cursor row has the quiet background, as in a panel's list (no `▶` cursor here: `▶` means closed). Where the cursor's item is shows dim at the right end of the top border, and its row number (`4 of 309`) at the right end of the bottom one. Keys: `j/k` move (and the list jumps), `l` opens an item (once open, steps onto its first child), `h` closes it (once closed, steps out to its parent), `enter` picks (or opens / closes what can't be picked), `/` filters what's shown (a match keeps the rows it sits in; the cursor goes to the first match). In the filter, `ctrl+n/p` move and `esc` goes back to the list, keeping the filter; in the list, `esc` clears a filter first, then goes back. An item that loads shows `loading…` under it until its children come.
+- **Tree** (`Modals.tree`), like lazygit's file tree, for anything picked from a hierarchy: one column, up to 110 wide. Each item is a row indented two cells per level, with a dim `▼` (its children shown under it) or `▶` (hidden) before an item that has children, then its icon (`tui-kit` `icons.ts`, Nerd Font only), its name, and its tag dim at the row's right edge (`git · main`, `2 lists`). Items you can't pick are dim. The cursor row has the quiet background, as in a panel's list (no `▶` cursor here: `▶` means closed). Where the cursor's item is shows dim at the right end of the top border, and its row number (`4 of 309`) at the right end of the bottom one. Keys: `j/k` move (and the list jumps), `l` opens an item (once open, steps onto its first child), `h` closes it (once closed, steps out to its parent), `enter` picks (or opens / closes what can't be picked), `/` filters what's shown (a match keeps the rows it sits in; the cursor goes to the first match). A tree whose source asks for it (`deepSearch`, ClickUp's) also looks inside closed items, loading them, and says dim `· searching…` until they've come; the rows a match sits in show open (`▼`). The folder browser doesn't: it would walk the disk. In the filter, `ctrl+n/p` move and `esc` goes back to the list, keeping the filter; in the list, `esc` clears a filter first, then goes back. An item that loads shows `loading…` under it until its children come.
   - **Folders** (`Modals.browse`): the folder you're in is the top row, open (enter on it picks it); its folders under it with folder icons (open or closed), repos tagged `git · <branch>`, and its files dim with an icon by kind (TypeScript, Python, Markdown, shell…). `h` on the top row moves up to its parent, the cursor on the folder you came from. `.` dotfiles, `~` home, `t` type a path (from the folder under the cursor).
-  - **ClickUp** (onboarding and settings): workspaces, their spaces, their folders (enter picks one; tagged with their list count) and each folder's lists under it, dim. The workspace starts open when there's only one. A space's icon is in the space's own ClickUp colour when ClickUp sends one (`#rrggbb`, checked), else dim: the one colour on screen that comes from data, not the theme.
+  - **ClickUp** (onboarding and settings): workspaces, their spaces, their folders (enter picks one, with all its lists; tagged with their list count) and each folder's lists under it (enter picks only that list: `clickup.listIds`, shown as `Folder › List`). `/` finds folders and lists anywhere in it. The workspace starts open when there's only one. A space's icon is in the space's own ClickUp colour when ClickUp sends one (`#rrggbb`, checked), else dim: the one colour on screen that comes from data, not the theme.
 
   ```
   ╭─ Listen on which address? ────────╮
@@ -233,15 +275,18 @@ Lazygit's, so the look and the hands agree. These are the defaults; the Keyboard
 | `ctrl+p` | search: go to or run anything |
 | `?` | the keys that work here, searchable |
 | `ctrl+s` | the sidebar: `j/k` switch screens, `ctrl+s` / `enter` / `esc` close it |
+| `ctrl+i` / `ctrl+o` | back to where you were / forward again ("History") |
+| `!` | go to what needs you (an amber popup lists them when there are several) |
 | `0` / `1` / `2` | focus the detail panel / a section, by the `[n]` in its title |
 | `h` / `l` | the left column / the detail panel, stopping at the edges |
 | `tab` | into the detail panel and back |
+| `/` / `esc` | filter the focused list / clear its filter (Jobs, Works, Cards) |
 | `<` / `>` | the detail panel's previous / next tab, from the left column too (focus stays where it is) |
 | `J` / `K` | scroll the detail panel's text down / up, from the left column too; a log follows new output again once scrolled back to its end |
-| `j` / `k` | move; scroll in a detail panel |
+| `j` / `k` | move; scroll in a detail panel, or move between its References |
 | `J` / `K` | scroll the detail panel from a list, without leaving the list |
 | `[` / `]` | the focused panel's tabs |
-| `enter` | in a list: open |
+| `enter` | in a list: open; on a reference: go to it |
 | `/` / `esc` | filter / clear |
 | `q` | quit |
 
@@ -306,6 +351,8 @@ Laid out like the Snapshot screen, with three panels at the left (`tui` `knowled
 ```
 
 - **Marks:** green `•` in use, dim `•` a preset, dim `–` archived or turned down, amber `?` waiting for you.
+- **Step pills:** each entry row has a grey pill (`theme.gone`, a tag, not a state) for every step whose agents get it, right-aligned before the mark: `Grouping`, `Planning`, `Development`, `Testing`, `Learning`, `Pruning`. They come from `givenTo` in core, the same rule the runs are given entries by: a script only where there's Bash (Development, Testing), a preset its own step, none for a limitation or an archived entry. The detail's `Steps` row names the same steps. A list row's `pills` (`tui-kit` `RowList`) are left out when they'd leave the title under 10 cells.
+- **Learned settings** (a project setting learning changed and you approved) are rows at the top of the Project tab, as they aren't entries: `agent.testCommand = (empty)` with a dim `setting`, the newest change of each. Once the setting has another value, the row is a dim `–` with `changed since`. The detail is the change, with a `Now` row saying whether it's still in effect.
 - **The history** is of the tab's scope: the project's, or the global one on Global and Limits.
 - **Approving** needs the proposal's end to have been on screen, then an amber question with **Not now** as the default.
 
@@ -324,7 +371,9 @@ The kit is `packages/tui-kit`:
 - `popup.ts`: the popup box;
 - `modals.ts`: popups that ask and resolve with the answer (pick list, several choices, text field, confirm, message, busy, tree, folder browser, command palette and key recorder), one at a time;
 - `browse.ts`: what the folder browser lists (folders first, repos and their branch);
-- `text.ts`: pills, marks, the time column and `plain()` for untrusted text.
+- `text.ts`: pills, marks, the time column and `plain()` for untrusted text;
+- `markdown.ts`: Markdown (a card's description) as styled lines.
+- `ansi.ts`: a line with terminal colour codes as styled text in the theme's colours.
 
 | Rule | main screen | onboarding | settings |
 |---|---|---|---|
@@ -340,7 +389,7 @@ The kit is `packages/tui-kit`:
 | Popup box, `▶` cursor | ✓ | ✓ | ✓ |
 | Search (`/` filter, highlighted matches) | -- | `/` filters pick lists; no highlight yet | `/` filters pick lists; no highlight yet |
 
-The main screen's work detail has Overview (with the stage strip), Log (the newest run's output, refreshed every 2 s) and Plan tabs; `g`, `x` and `r` confirm in amber popups, and `a` suspends the screen for `tmux attach`.
+The main screen's work detail has Overview (with the stage strip, then its budget split by card and its cost split by stage, as "Split bars" says), Phases and Plan tabs. Phases has a sidebar on the left of the log: the work's planning, development, testing, delivery and learn runs, one row per attempt, in the order they started (a failed Development, the learn after it, the planning again), each with its mark (spinner, green `✓`, red `✗`), then the stages still to come as a dim `○` and dim name. The selected one is drawn as "Borders" says for a sidebar. Its rows aren't focused one by one: with the detail focused, `j/k` pick another phase that has run (future ones are skipped) and `J/K` scroll its log. `enter` or `l` focus the log (outlined in green, the rest of the panel dim green, as "Borders" says): then `j/k`, `ctrl+d/u` and `gg`/`G` scroll it, and `h` or `esc` go back to the phases. The newest is picked by default and followed as new phases start, until you move; back on the newest, it follows again. A running phase's log refreshes every 2 s; `g`, `x` and `s` confirm in amber popups, and `a` suspends the screen for `tmux attach`.
 
 The Knowledge screen follows the palette, borders, tabs, thumb, bar, list and key rules. It has no `/` filter; `ctrl+p` finds entries.
 

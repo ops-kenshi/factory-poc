@@ -50,10 +50,10 @@ test("the search stays when esc goes back to the list, and a second esc clears i
   f = await s.press("/", "ctrl+w", "ESCAPE", "j");
   expect(f).toContain("/factory ");
   // It stayed on what it found, and moved one down.
-  expect(f).toContain("20 of 22");
+  expect(f).toContain("22 of 25");
   f = await s.press("ESCAPE");
   expect(f).not.toContain("/factory");
-  expect(f).toContain("30 of 78");
+  expect(f).toContain("35 of 84");
   await s.press("q");
   expect(s.quits()).toBe(1);
   s.end();
@@ -92,14 +92,14 @@ test("a key is recorded, shown before it's kept, and works and is saved at once"
 test("a key that's taken is swapped when you say so", async () => {
   const s = await open();
   await s.search("factory sync");
-  let f = await s.press("RETURN", "r");
-  expect(f).toContain("used by “Retry a work or job” (Factory)");
+  let f = await s.press("RETURN", "s");
+  expect(f).toContain("used by “Stop a work's running stage” (Factory)");
   f = await s.press("RETURN");
-  expect(f).toContain("Swap, so it gets s?");
+  expect(f).toContain("Swap, so it gets r?");
   await s.press("ESCAPE");
   expect(s.saves).toEqual([]);
-  await s.press("RETURN", "r", "RETURN", "RETURN");
-  expect(s.saves).toEqual([{ "factory.sync": ["r"], "factory.retry": ["s"] }]);
+  await s.press("RETURN", "s", "RETURN", "RETURN");
+  expect(s.saves).toEqual([{ "factory.sync": ["s"], "factory.stop": ["r"] }]);
   // All back, which asks first with No under the cursor.
   await s.press("R", "RETURN");
   expect(s.saves.length).toBe(1);

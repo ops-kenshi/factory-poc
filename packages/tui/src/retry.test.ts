@@ -3,12 +3,12 @@ import { expect, test } from "bun:test";
 import { type DaemonClient, defaultSettings, type MachineConfig } from "@factory/core";
 import { BoxRenderable, type KeyEvent } from "@opentui/core";
 import { createTestRenderer } from "@opentui/core/testing";
-import { Keys } from "@factory/tui-kit";
+import { CHORD_MS, Keys } from "@factory/tui-kit";
 import { mountScreen } from "./screen.ts";
 
 async function open() {
   const t = await createTestRenderer({ width: 130, height: 34, kittyKeyboard: true });
-  const work = { id: "w", projectId: "p", number: 1, title: "Commit the lockfile", summary: "", rationale: "", status: "waiting", waitingReason: "Development failed: It changed nothing", cards: [], stages: [], branch: null, prUrl: null, cardChanged: false, createdAt: 1, updatedAt: 1 };
+  const work = { id: "w", projectId: "p", number: 1, title: "Commit the lockfile", summary: "", rationale: "", status: "waiting", waitingReason: "Development failed: It changed nothing", cards: [], stages: [], branch: null, prUrl: null, cardChanged: false, createdAt: 1, updatedAt: 1, budget: { usd: null, cards: 0 } };
   const job = { id: "j", projectId: "p", workId: "w", type: "development", state: "failed", payload: {}, attempts: 1, maxAttempts: 2, lastError: "x", updatedAt: 1, createdAt: 1, runs: [] };
   const settings = { ...defaultSettings(), agent: { ...defaultSettings().agent, allowBash: ["Bash(just lint)"] } };
   const answers: Record<string, unknown> = {
@@ -34,7 +34,8 @@ async function open() {
   const press = async (...ks: string[]) => {
     for (const k of ks) {
       t.mockInput.pressKey(k);
-      await Bun.sleep(15);
+      // g alone waits out the gg chord.
+      await Bun.sleep(k === "g" ? CHORD_MS + 50 : 15);
     }
     for (let i = 0; i < 3; i++) await t.renderOnce();
     return t.captureCharFrame();
@@ -47,7 +48,7 @@ async function open() {
 
 test("only what you choose is allowed, after the rules are shown whole, and then it's retried", async () => {
   const s = await open();
-  let f = await s.press("r");
+  let f = await s.press("g");
   expect(f).toContain("Allow these commands?");
   expect(f).toContain("0 chosen");
   f = await s.press(" ", "RETURN");
@@ -65,10 +66,10 @@ test("only what you choose is allowed, after the rules are shown whole, and then
 
 test("esc backs out of the retry; choosing none retries as it is", async () => {
   const s = await open();
-  await s.press("r", "ESCAPE");
+  await s.press("g", "ESCAPE");
   await Bun.sleep(80);
   expect(s.sent).toEqual([]);
-  await s.press("r", "RETURN");
+  await s.press("g", "RETURN");
   expect(s.sent).toEqual([["/works/w/retry", undefined]]);
   s.end();
 });

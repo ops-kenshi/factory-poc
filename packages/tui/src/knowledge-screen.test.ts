@@ -14,13 +14,14 @@ const change = (seq: number, o: Partial<KnowledgeChange> = {}): KnowledgeChange 
   seq, id: `c${seq}`, entryId: "e", projectId: "p", action: "add", actor: "learn", reason: "It failed without.", before: null, after: content(), state: "applied", workId: null, runId: null, at: 1, ...o,
 });
 
-async function open(list: KnowledgeList, o: { changes?: KnowledgeChange[]; edit?: (text: string) => string; height?: number } = {}) {
+async function open(list: KnowledgeList, o: { changes?: KnowledgeChange[]; settings?: unknown; edit?: (text: string) => string; height?: number } = {}) {
   const t = await createTestRenderer({ width: 120, height: o.height ?? 30, kittyKeyboard: true });
   const calls: [string, string, unknown][] = [];
   const answers: Record<string, unknown> = {
     "/projects": [{ id: "p", name: "demo-shop", repoPath: "/demo" }],
     "/knowledge?project=p": list,
     "/knowledge/changes?scope=p&limit=500": o.changes ?? [],
+    ...(o.settings ? { "/projects/p/settings": o.settings } : {}),
     "/knowledge/restore/plan": [{ entryId: "e", from: content(), to: content({ archived: true }) }],
   };
   const sent = (method: string) => async (path: string, body?: unknown) => {
@@ -123,4 +124,51 @@ test("an entry's file reads back as it was written", () => {
   const e = { title: "T: with a colon", summary: "", body: "line\n---\nafter", jobs: ["testing" as const] };
   expect(readEntryFile(entryFile(e))).toEqual(e);
   expect(readEntryFile("title: x")).toContain("--- line");
+});
+
+test("a setting learning changed is in the Project tab, saying whether it's still in effect", async () => {
+  const learned = (seq: number, value: string) =>
+    change(seq, { entryId: "setting:agent.testCommand", action: "edit", before: content({ kind: "setting", title: "agent.testCommand", summary: "", body: "pytest" }), after: content({ kind: "setting", title: "agent.testCommand", summary: "", body: value }), workId: null });
+  const changes = [learned(2, ""), learned(1, "pytest -x"), change(3, { state: "rejected", entryId: "setting:worktree.setup", after: content({ kind: "setting", title: "worktree.setup", body: "make" }) })];
+  let s = await open({ entries: [], proposed: [] }, { changes, settings: { agent: { testCommand: "" } } });
+  let f = await s.press();
+  expect(f).not.toContain("Nothing learned here yet");
+  expect(f).toContain("agent.testCommand = (empty)");
+  expect(f).toMatch(/agent\.testCommand = \(empty\) +setting/);
+  // Only the newest change of a setting, and never a turned-down one.
+  expect(f).not.toContain("agent.testCommand = pytest -x");
+  expect(f).not.toContain("worktree.setup =");
+  expect(f).toMatch(/Now +in effect/);
+  expect(f).toContain("It failed without.");
+  s.end();
+
+  s = await open({ entries: [], proposed: [] }, { changes, settings: { agent: { testCommand: "bun test" } } });
+  f = await s.press();
+  expect(f).toMatch(/agent\.testCommand = \(empty\) +changed since +–/);
+  expect(f).toContain("changed since: it has another value");
+  // Global has no settings.
+  f = await s.press("]");
+  expect(f).not.toContain("agent.testCommand =");
+  s.end();
+});
+
+test("each entry has a pill for every step whose agents get it, at the right", async () => {
+  const s = await open({
+    entries: [
+      entry("a", "p", { title: "Seed first", jobs: ["learn"] }),
+      entry("b", "p", { title: "Clean script", kind: "script", jobs: [] }),
+      entry("c", "p", { title: "Old note", archived: true }),
+    ],
+    proposed: [],
+  });
+  const f = await s.press();
+  // The list's row: the left panel only.
+  const row = (t: string) => f.split("\n").map((l) => l.slice(0, 60)).find((l) => l.includes(t)) ?? "";
+  expect(row("Seed first")).toMatch(/Learning.*•/);
+  expect(row("Seed first")).not.toContain("Planning");
+  expect(row("Clean script")).toMatch(/Development.*Testing.*•/);
+  expect(row("Old note")).toContain("–");
+  expect(row("Old note")).not.toMatch(/Planning|Testing/);
+  expect(f).toContain("Steps     Learning");
+  s.end();
 });

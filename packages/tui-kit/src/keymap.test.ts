@@ -65,34 +65,34 @@ test("a key that also starts another waits for it: g g is the top, g alone goes"
 
 test("changed keys work at once, with the fixed ones; the same key can do two things in two places", () => {
   const keys = new Keys(() => {});
-  expect(keymap.taken("factory.sync", "r").map((a) => a.id)).toEqual(["factory.retry"]);
-  expect(keymap.give("move.down", "j", "n")).toBe(null);
-  expect(keys.press("factory", ev("n"))).toBe("move.down");
+  expect(keymap.taken("factory.sync", "s").map((a) => a.id)).toEqual(["factory.stop"]);
+  expect(keymap.give("move.down", "j", "v")).toBe(null);
+  expect(keys.press("factory", ev("v"))).toBe("move.down");
   expect(keys.press("factory", ev("j"))).toBe(null);
   expect(keys.press("factory", ev("down", { sequence: "\x1b[B" }))).toBe("move.down");
-  expect(keymap.pair("move.down", "move.up")).toBe("n/k");
+  expect(keymap.pair("move.down", "move.up")).toBe("v/k");
   expect(keymap.pair("typing.next", "typing.prev")).toBe("ctrl+n/p");
 });
 
 test("a swap gives the other action the old key, and changes nothing when that can't be", () => {
-  expect(keymap.give("factory.sync", "s", "r")).toBe(null);
-  expect(keymap.overrides()).toEqual({ "factory.sync": ["r"], "factory.retry": ["s"] });
+  expect(keymap.give("factory.sync", "r", "s")).toBe(null);
+  expect(keymap.overrides()).toEqual({ "factory.sync": ["s"], "factory.stop": ["r"] });
   // Back to the default takes the swap back whole.
-  expect(keymap.reset("factory.sync").map((a) => a.id)).toEqual(["factory.retry"]);
+  expect(keymap.reset("factory.sync").map((a) => a.id)).toEqual(["factory.stop"]);
   expect(keymap.overrides()).toEqual({});
 
   // Down would get x on every screen and in popups, where x chooses.
   expect(keymap.give("factory.cancel", "x", "j")).toContain("“Down” would get x");
   // One more key, taken from an action that has no other.
-  expect(keymap.give("factory.sync", null, "r")).toContain("no key left");
+  expect(keymap.give("factory.sync", null, "s")).toContain("no key left");
   expect(keymap.overrides()).toEqual({});
   expect(keymap.give("factory.sync", null, "l")).toBe(null);
-  expect(keymap.overrides()).toEqual({ "factory.sync": ["s", "l"], "factory.detail": ["0"] });
+  expect(keymap.overrides()).toEqual({ "factory.sync": ["r", "l"], "factory.detail": ["0"] });
 });
 
 test("the way to this screen and out can't lose its last key; typed letters and fixed keys can't be keys", () => {
   expect(keymap.remove("app.quit", "q")).toContain("needs a key");
-  expect(keymap.remove("factory.sync", "s")).toBe(null);
+  expect(keymap.remove("factory.sync", "r")).toBe(null);
   expect(keymap.hint("factory.sync")).toBe("");
   expect(unusable("typing.next", "n")).not.toBe(null);
   expect(unusable("typing.next", "ctrl+j")).toBe(null);
@@ -100,7 +100,7 @@ test("the way to this screen and out can't lose its last key; typed letters and 
 });
 
 test("what's saved is loaded; mistakes in it are left out", () => {
-  keymap.load({ "factory.sync": ["S", "ctrl+R"], "factory.open": [], "factory.retry": ["not a key!"], "app.quit": [], "move.down": ["enter"], "no.such": ["x"], "factory.go": "g" });
+  keymap.load({ "factory.sync": ["S", "ctrl+R"], "factory.open": [], "factory.stop": ["not a key!"], "app.quit": [], "move.down": ["enter"], "no.such": ["x"], "factory.go": "g" });
   expect(keymap.overrides()).toEqual({ "factory.sync": ["S", "ctrl+r"], "factory.open": [] });
   for (const bad of [undefined, null, 3, "x"]) {
     keymap.load(bad);

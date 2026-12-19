@@ -15,3 +15,10 @@ test("wrapSegs breaks at spaces, keeps styles and the leading indent, and splits
   expect(wrapSegs([], 10)).toEqual([[]]);
   expect(texts(wrapSegs([{ text: "fits" }, { text: " exactly", bold: true }], 13))).toEqual(["fits exactly"]);
 });
+
+test("wrapSegs starts wrapped rows with `cont`, unless it would take half the row", () => {
+  const line = [{ text: "• " }, { text: "one item long enough to wrap" }];
+  expect(texts(wrapSegs(line, 16, [{ text: "  " }]))).toEqual(["• one item long", "  enough to wrap"]);
+  expect(texts(wrapSegs([{ text: "│ said it twice over" }], 10, [{ text: "│ " }]))).toEqual(["│ said it", "│ twice", "│ over"]);
+  expect(texts(wrapSegs([{ text: "aa bb" }], 4, [{ text: "   " }]))).toEqual(["aa", "bb"]);
+});

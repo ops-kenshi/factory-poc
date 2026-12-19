@@ -149,6 +149,52 @@ test("the tree loads levels asynchronously, enter opens what can't be picked, an
   t.renderer.destroy();
 });
 
+test("a deep search finds what's in closed items, loading them; a plain one only what's shown", async () => {
+  const t = await createTestRenderer({ width: 120, height: 24 });
+  const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
+  t.renderer.root.add(parent);
+  const m = new Modals(t.renderer, parent);
+  t.renderer.keyInput.on("keypress", (k) => m.key(k));
+  // A space, its folder, the folder's lists: none of them open.
+  const level = async (path: { id: string }[]) => {
+    await Bun.sleep(5);
+    if (path.length === 0) return { items: [{ id: "space", label: "Data Science", open: true }] };
+    if (path.length === 1) return { items: [{ id: "folder", label: "Testing", open: true, pick: true }] };
+    return { items: [{ id: "copy", label: "Meridian Copy", pick: true }, { id: "orig", label: "Meridian", pick: true }] };
+  };
+  const frame = async () => {
+    await Bun.sleep(60);
+    await t.renderOnce();
+    return t.captureCharFrame();
+  };
+  const search = async (deepSearch: boolean) => {
+    const r = m.tree("Pick", { children: level, where: () => "top", deepSearch }, { pick: (path, item) => `${path.map((p) => p.id).join("/")}/${item.id}` });
+    await frame();
+    t.mockInput.pressKey("/");
+    await t.mockInput.typeText("copy");
+    return { r, f: await frame() };
+  };
+
+  const deep = await search(true);
+  expect(deep.f).toContain("Meridian Copy");
+  // The rows it sits in stay, open.
+  expect(deep.f).toMatch(/▼ Data Science/);
+  expect(deep.f).toMatch(/▼ Testing/);
+  expect(deep.f).toContain("3 shown");
+  t.mockInput.pressEnter();
+  expect(await deep.r).toBe("space/folder/copy");
+
+  const plain = await search(false);
+  expect(plain.f).not.toContain("Meridian Copy");
+  expect(plain.f).toContain("0 shown");
+  for (let i = 0; i < 3; i++) {
+    t.mockInput.pressEscape();
+    await frame();
+  }
+  expect(await plain.r).toBeNull();
+  t.renderer.destroy();
+});
+
 test("in the tree's filter ctrl+n/p move; esc goes back to the list, then clears the filter, then goes back", async () => {
   const t = await createTestRenderer({ width: 120, height: 24 });
   const parent = new BoxRenderable(t.renderer, { width: "100%", height: "100%" });
@@ -285,6 +331,31 @@ test("a panel draws textRules rows as separators joined to its border", async ()
   const lines = t.captureCharFrame().split("\n");
   expect(lines[2]).toBe(`├${"─".repeat(28)}┤`);
   expect(lines[1]).toContain("one");
+  t.renderer.destroy();
+});
+
+test("a panel's divider is joined to the rule above and the bottom border, its mark merged into both sides", async () => {
+  const { Panel } = await import("./panel.ts");
+  const { TextRenderable } = await import("@opentui/core");
+  const t = await createTestRenderer({ width: 30, height: 8 });
+  const p = new Panel(t.renderer, { name: "Work", key: "0", box: { width: 30, height: 8 } });
+  p.add(new TextRenderable(t.renderer, { content: "head", height: 1 }));
+  p.add(p.rule());
+  const row = new BoxRenderable(t.renderer, { flexDirection: "row", flexGrow: 1 });
+  const side = new BoxRenderable(t.renderer, { width: 10, paddingRight: 1 });
+  side.add(new TextRenderable(t.renderer, { content: "one\ntwo" }));
+  row.add(side);
+  p.add(row);
+  t.renderer.root.add(p.node);
+  p.divider = { of: side, mark: 1 };
+  await t.renderOnce();
+  const lines = t.captureCharFrame().split("\n");
+  expect(lines[2]).toBe(`├${"─".repeat(9)}┬${"─".repeat(18)}┤`);
+  expect(lines[3]![10]).toBe("│");
+  // The selected row: half blocks on the left border and the line.
+  expect(lines[4]![0]).toBe("▐");
+  expect(lines[4]![10]).toBe("▌");
+  expect(lines[7]![10]).toBe("┴");
   t.renderer.destroy();
 });
 

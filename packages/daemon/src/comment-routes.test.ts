@@ -1,7 +1,7 @@
 // A card's comments with their images, and an image's bytes, against a fake ClickUp.
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { connect } from "@factory/clickup";
-import type { CardComment, Project } from "@factory/core";
+import type { CardComment, CardDetail, Project } from "@factory/core";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +33,8 @@ const fakeFetch = async (url: string) => {
   if (u.pathname.endsWith("/task/a"))
     return Response.json({
       id: "a",
+      markdown_description: "See ![shot](https://t1.p.clickup-attachments.com/t1/att9/shot.png)",
+      list: { id: "L1", name: "Backlog" },
       attachments: [
         { title: "shot.png", url: "https://t1.p.clickup-attachments.com/t1/att9/shot.png", extension: "png" },
         { title: "notes.pdf", url: "https://t1.p.clickup-attachments.com/t1/att5/notes.pdf", extension: "pdf" },
@@ -92,6 +94,16 @@ test("an image's bytes are served from the card's attachment, once, and only an 
   // A link that comes back as a page, not an image.
   expect((await api(`/projects/${project.id}/cards/a/images/att6`)).status).toBe(502);
   expect((await api(`/projects/${project.id}/cards/zz/images/att9`)).status).toBe(404);
+});
+
+test("a card's detail is read from ClickUp: its description and its image attachments", async () => {
+  const res = await api(`/projects/${project.id}/cards/a/detail`);
+  expect(res.status).toBe(200);
+  const d = (await res.json()) as CardDetail;
+  expect(d.markdown).toBe("See ![shot](https://t1.p.clickup-attachments.com/t1/att9/shot.png)");
+  expect(d.list).toBe("Backlog");
+  expect(d.images).toEqual(["att9", "att6"]);
+  expect((await api(`/projects/${project.id}/cards/zz/detail`)).status).toBe(404);
 });
 
 test("blocks that aren't images, or aren't shaped as expected, give no images", () => {

@@ -1,16 +1,16 @@
 // `<alias> cmd work …`, `job …` and `card …`.
-import { type AllowChoice, type Artifact, type Card, KNOWLEDGE_JOB_TYPES, type SyncResult, type Work } from "@factory/core";
+import { type AllowChoice, type Artifact, blockersOf, type Card, KNOWLEDGE_JOB_TYPES, type ListStatusResult, type NeedsYou, type SyncResult, type Work } from "@factory/core";
 import { type Command, type Ctx, done, Failed, firstLine, type JobRow, type Result, short, table, type Thing, UsageError, when } from "./kit.ts";
 
-const name = (w: Work) => `WO-${w.number}`;
+const name = (w: Pick<Work, "number">) => `WO-${w.number}`;
 const stageOf = (w: Work) => w.stages.find((s) => s.state === "failed" || s.state === "running")?.name ?? w.stages.find((s) => s.state === "pending")?.name ?? "-";
 const failedJob = (jobs: JobRow[]) => jobs.filter((j) => j.state === "failed" && !KNOWLEDGE_JOB_TYPES.includes(j.type)).at(-1);
 const POLL_MS = 2000;
 
-const steps: Record<"go" | "retry" | "cancel", string> = { go: "started", retry: "retrying", cancel: "cancelled" };
+const steps: Record<"go" | "retry" | "stop" | "cancel" | "delete", string> = { go: "started", retry: "retrying", stop: "stopped", cancel: "cancelled", delete: "deleted" };
 
 // The same step on several works; one that's refused doesn't stop the rest.
-async function each(c: Ctx, works: Work[], step: (w: Work) => keyof typeof steps | { skip: string }, dry = false): Promise<Result> {
+async function each(c: Ctx, works: Work[], step: (w: Work) => keyof typeof steps | { skip: string }, dry = false, note: string | null = null): Promise<Result> {
   const rows: { work: string; did: string | null; note: string; failed?: true }[] = [];
   for (const w of works) {
     const s = step(w);
@@ -19,7 +19,7 @@ async function each(c: Ctx, works: Work[], step: (w: Work) => keyof typeof steps
       continue;
     }
     try {
-      if (!dry) await c.client.post(`/works/${w.id}/${s}`);
+      if (!dry) await c.client.post(`/works/${w.id}/${s}`, ...(note ? [{ note }] : []));
       rows.push({ work: name(w), did: s, note: dry ? `would be ${steps[s]}` : steps[s] });
     } catch (err) {
       rows.push({ work: name(w), did: null, note: err instanceof Error ? err.message : String(err), failed: true });
@@ -29,10 +29,14 @@ async function each(c: Ctx, works: Work[], step: (w: Work) => keyof typeof steps
   return { data: rows, text: table(rows.map((r) => [r.work, r.note, title.get(r.work)!]), "Nothing to do"), code: rows.some((r) => r.failed) ? 1 : 0 };
 }
 
-const one = (s: keyof typeof steps, says: string): Command => ({ args: "<WO-n…>", says, async run(c) {
+const one = (s: keyof typeof steps, says: string, withNote = false): Command => ({
+  args: "<WO-n…>",
+  says,
+  ...(withNote ? { options: ["note=", "note-file="] } : {}),
+  async run(c) {
     // `run all` and nothing else acts on every work.
     if (c.at.some((x) => x.toLowerCase() === "all")) throw new UsageError(`Name the works${s === "cancel" ? "" : ", or use `work run all`"}`);
-    return each(c, await c.pickWorks(c.at), () => s);
+    return each(c, await c.pickWorks(c.at), () => s, false, withNote ? ((await c.text("note")) ?? "").trim() || null : null);
   },
 });
 
@@ -46,6 +50,14 @@ async function logOf(c: Ctx, jobs: JobRow[]): Promise<Result> {
 const refusedText = (choices: AllowChoice[]) => choices.flatMap((r) => r.rules.map((x) => `  ${x}`)).join("\n");
 
 export const work: Thing = {
+  needs: {
+    says: "what waits for you, in every project: approvals first (knowledge approve), then stuck works",
+    async run(c) {
+      const needs = await c.client.get<NeedsYou[]>("/needs-you");
+      const what = (n: NeedsYou) => (n.kind === "stuck" ? firstLine(n.why) : `${n.holds ? `holds WO-${n.holds} · ` : ""}${firstLine(n.why)}`);
+      return { data: needs, text: table(needs.map((n) => [n.kind, n.kind === "approval" ? short(n.target.id) : n.title.split(" ")[0]!, n.title, what(n)]), "Nothing waits for you") };
+    },
+  },
   list: {
     says: "the works, with their stage and what they wait for",
     options: ["status="],
@@ -66,20 +78,27 @@ export const work: Thing = {
       const cards = new Map((await c.client.get<Card[]>(`/projects/${w.projectId}/cards`)).map((x) => [x.id, x]));
       const runs = d.jobs.flatMap((j) => j.runs.map((r) => ({ j, r }))).sort((a, b) => b.r.startedAt - a.r.startedAt);
       const part = (title: string, body: string) => (body ? [`\n${title}`, body] : []);
+      // The works it builds on, and how each stands.
+      const blockers = w.deps?.length ? blockersOf(w, await c.client.get<Work[]>(`/projects/${w.projectId}/works`)) : [];
+      // Its cards' budget, and what its runs have cost.
+      const spent = runs.reduce((a, { r }) => a + (r.costUsd ?? 0), 0);
+      const budget = `Budget: ${!w.budget ? "unknown (the daemon is older than budgets: daemon reload)" : w.budget.usd === null ? "none (no card names one)" : `$${w.budget.usd} from ${w.budget.cards} of ${w.cards.length} card${w.cards.length === 1 ? "" : "s"}`} · spent $${spent.toFixed(3)}`;
       const text = [
         `${name(w)} · ${w.title}`,
         `${w.status}${w.waitingReason ? `: ${w.waitingReason}` : ""}`,
         w.summary,
+        budget,
         ...(w.prUrl ? [`PR: ${w.prUrl}`] : []),
         ...(w.branch ? [`Branch: ${w.branch}`] : []),
         ...(w.worktreePath ? [`Worktree: ${w.worktreePath}`] : []),
         ...part("Cards", w.cards.map((x) => `  ${cards.get(x.cardId)?.customId ?? x.cardId}  ${cards.get(x.cardId)?.name ?? ""}${x.part ? ` (${x.part})` : ""}`).join("\n")),
+        ...part("Blockers", blockers.map((b) => `  ${name(b.work)}  ${b.work.title}  ${b.state}${b.work.prUrl ? `  ${b.work.prUrl}` : ""}${b.reason ? `  (${b.reason})` : ""}`).join("\n")),
         ...part("Stages", w.stages.map((s) => `  ${s.name.padEnd(12)}${s.state}`).join("\n")),
         ...part("Last error", failed?.lastError ?? ""),
         ...part("Commands it wasn't allowed to run (add one: settings add agent.allowBash \"<rule>\")", refusedText(refused)),
         ...part("Newest runs", table(runs.slice(0, 5).map(({ j, r }) => [`  ${j.type}`, r.outcome, when(r.startedAt), r.dir]), "")),
       ].join("\n");
-      return { data: { ...d, refused }, text };
+      return { data: { ...d, refused, blockers }, text };
     },
   },
   plan: {
@@ -106,8 +125,8 @@ export const work: Thing = {
       return each(c, works, (w) => (w.status === "pending" ? "go" : w.status === "waiting" ? "retry" : { skip: `is ${w.status} already` }), c.flag("dry-run"));
     },
   },
-  go: one("go", "start pending works"),
-  retry: one("retry", "try a waiting work's failed stage again, with the same plan"),
+  go: one("go", "start pending works; --note is read by their first Claude run", true),
+  retry: one("retry", "try a waiting work's failed stage again, with the same plan; --note is read by that run, and lets a blocked work stack the works it builds on", true),
   replan: {
     args: "<WO-n>",
     says: "plan a waiting work again, told why it got stuck and your note",
@@ -118,7 +137,16 @@ export const work: Thing = {
       return done(`${name(w)} is being planned again`);
     },
   },
+  stop: one("stop", "halt a work's running Claude stage; it waits, and `work retry` runs the stage again"),
   cancel: one("cancel", "stop works; their cards, branch and worktree stay"),
+  delete: {
+    args: "<WO-n…|all>",
+    says: "remove works that aren't running, with their jobs, so their cards can be grouped again; branches, worktrees and PRs stay",
+    async run(c) {
+      const works = c.at.some((x) => x.toLowerCase() === "all") ? await c.works() : await c.pickWorks(c.at);
+      return each(c, works, () => "delete");
+    },
+  },
   wait: {
     args: "<WO-n…|all>",
     says: "until each is delivered, stuck or cancelled (exit 1 unless all are delivered)",
@@ -207,6 +235,22 @@ export const card: Thing = {
     async run(c) {
       const r = await c.client.post<SyncResult>(`/projects/${(await c.project()).id}/sync`, undefined, 120_000);
       return { data: r, text: `${r.changed} changed` };
+    },
+  },
+  status: {
+    args: "<list-id> <status>",
+    says: "every card of one of the project's lists to a status; --yes does it, after a snapshot that undoes it",
+    options: ["yes"],
+    async run(c) {
+      const [list, ...words] = c.at;
+      const to = words.join(" ").trim();
+      if (!list || !to) throw new UsageError("It needs the list's id (from its ClickUp link: …/li/<id>) and the status");
+      const r = await c.client.post<ListStatusResult>(`/projects/${(await c.project()).id}/lists/${encodeURIComponent(list)}/status`, { to, apply: c.flag("yes") }, 300_000);
+      const rows = table(r.moves.map((m) => [m.id, m.from, "→", r.to, m.name]), `All ${r.cards} cards are ${r.to} already`);
+      const head = `${r.list.name} (${r.list.id}): ${r.moves.length} of ${r.cards} cards`;
+      if (!r.applied) return { data: r, text: `${rows}\n\n${head} would move. Nothing was changed. Add --yes to do it.` };
+      const failed = r.failed.length ? `\n${r.failed.length} failed:\n${r.failed.map((f) => `  ${f.id}  ${f.error}`).join("\n")}` : "";
+      return { data: r, text: `${rows}\n\n${head} moved to ${r.to}. Undo: snapshot restore "${r.snapshot!.name}" --yes${failed}` };
     },
   },
   regroup: {

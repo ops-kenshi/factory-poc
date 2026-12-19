@@ -48,7 +48,8 @@ export class HttpError extends Error {
 
 export type Ctx = { req: Request; url: URL; params: Record<string, string>; server?: Server<undefined> };
 type Route = { method: string; parts: string[]; open?: boolean; fn: (c: Ctx) => Response | Promise<Response> };
-export type RouteFn = (method: string, pattern: string, fn: Route["fn"]) => void;
+// `open`: no bearer secret asked; the route checks its caller itself.
+export type RouteFn = (method: string, pattern: string, fn: Route["fn"], open?: boolean) => void;
 
 export const json = (body: unknown, status = 200) => Response.json(body, { status });
 
@@ -206,7 +207,7 @@ export function createApi(o: ApiOptions): Handler {
     });
   });
 
-  o.extra?.((method, pattern, fn) => route(method, pattern, fn));
+  o.extra?.((method, pattern, fn, open) => route(method, pattern, fn, open));
 
   route("POST", "/daemon/stop", () => {
     setTimeout(o.onStop, 10);

@@ -28,6 +28,7 @@ export function workCreationHandler(db: Db): JobHandler {
       writeFileSync(join(run.dir, "cards.json"), JSON.stringify(refs));
 
       const open = db.works.list(project.id, { status: ["pending", "active", "waiting"] });
+      const review = db.works.list(project.id, { status: ["delivered"] }).filter((w) => w.prUrl).slice(0, 20);
       const prompt = [
         "# Group these cards into works",
         "",
@@ -36,6 +37,10 @@ export function workCreationHandler(db: Db): JobHandler {
         "## Open works",
         "",
         ...(open.length ? open.map((w) => `- WO-${w.number} “${w.title}”: cards ${w.cards.map((c) => c.cardId).join(", ")}`) : ["(none)"]),
+        "",
+        "## Delivered works (their PRs may still be in review)",
+        "",
+        ...(review.length ? review.map((w) => `- WO-${w.number} “${w.title}”: branch ${w.branch ?? "(none)"}, PR ${w.prUrl}, cards ${w.cards.map((c) => c.cardId).join(", ")}`) : ["(none)"]),
         "",
         `## Cards (${cards.length})`,
         "",
@@ -69,7 +74,11 @@ export function workCreationHandler(db: Db): JobHandler {
       if (!r.result) return { ok: false, error: "The run left no result" };
       if (r.result.isError) return { ok: false, error: r.result.text || "Claude reported an error" };
       const cards = JSON.parse(readFileSync(join(run.dir, "cards.json"), "utf8")) as CardRef[];
-      const v = validateWorkCreation(r.result.structuredOutput, cards.map((c) => c.id));
+      const v = validateWorkCreation(
+        r.result.structuredOutput,
+        cards.map((c) => c.id),
+        db.works.list(job.projectId).filter((w) => w.status !== "cancelled").map((w) => w.number),
+      );
       if (!v.ok) return { ok: false, error: `The answer had problems:\n${v.errors.map((e) => `- ${e}`).join("\n")}` };
       return {
         ok: true,

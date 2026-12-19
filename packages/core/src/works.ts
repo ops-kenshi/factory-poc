@@ -24,7 +24,7 @@ export interface Stage {
   finishedAt: number | null;
 }
 
-export type ArtifactKind = "branch" | "worktree" | "base_sha" | "plan" | "dev_summary" | "test_report" | "test_log" | "commit" | "pr";
+export type ArtifactKind = "branch" | "worktree" | "base_sha" | "base_branch" | "plan" | "dev_summary" | "test_report" | "test_log" | "commit" | "pr" | "setup";
 
 export interface Artifact {
   id: string;
@@ -35,6 +35,51 @@ export interface Artifact {
   content: string | null;
   runId: string | null;
   createdAt: number;
+}
+
+// Another work this one builds on (docs/WORK_ORDERS.md "Blockers"): grouping or planning said so.
+export interface WorkDep {
+  workId: string;
+  reason: string;
+  source: "grouping" | "planning";
+  // When factory saw its branch on the base branch.
+  mergedAt: number | null;
+}
+
+// How a dependency stands: its work isn't delivered yet, its PR is open, or its branch is on the base branch.
+export type BlockerState = "waiting" | "in review" | "merged";
+
+export interface Blocker {
+  work: Pick<Work, "id" | "number" | "title" | "status" | "branch" | "prUrl">;
+  reason: string;
+  source: WorkDep["source"];
+  state: BlockerState;
+}
+
+export const blockerState = (dep: Pick<WorkDep, "mergedAt">, on: Pick<Work, "status">): BlockerState =>
+  dep.mergedAt ? "merged" : on.status === "delivered" ? "in review" : "waiting";
+
+// A work's blockers, from the project's works (a dependency deleted since is left out; a daemon from before
+// dependencies sends none).
+export function blockersOf(w: Pick<Work, "deps">, all: Work[]): Blocker[] {
+  const byId = new Map(all.map((x) => [x.id, x]));
+  return (w.deps ?? []).flatMap((d) => {
+    const on = byId.get(d.workId);
+    if (!on) return [];
+    const { id, number, title, status, branch, prUrl } = on;
+    return [{ work: { id, number, title, status, branch, prUrl }, reason: d.reason, source: d.source, state: blockerState(d, on) }];
+  });
+}
+
+// GET /needs-you: what factory can't get past without you, the most urgent first. `approval`: a change learn or prune
+// proposed (`holds`: the work it keeps waiting); `stuck`: a work out of tries. `target`: where to go to deal with it.
+export interface NeedsYou {
+  kind: "approval" | "stuck";
+  projectId: string | null;
+  title: string;
+  why: string;
+  holds: number | null;
+  target: { kind: "work" | "knowledge"; id: string };
 }
 
 export interface Work {
@@ -52,13 +97,24 @@ export interface Work {
   prUrl: string | null;
   // A card changed after the work was made (revisions come later).
   cardChanged: boolean;
+  // What you said when you last retried or started it (`n`): the next Claude run of its stages reads it, then it's
+  // cleared. Development continues Planning's conversation, so a note given to Planning reaches it too.
+  note: string | null;
+  // You let it go on while the works it builds on are separate branches in review: it starts from the one that holds
+  // the most, and its Development run merges the others in with factory-stack (docs/WORK_ORDERS.md "Blockers").
+  stacks: boolean;
   cards: WorkCard[];
+  // The works it builds on.
+  deps: WorkDep[];
+  // What its cards say may be spent on them, added up (as they are now): `usd` is null when none says, `cards` is how
+  // many do.
+  budget: { usd: number | null; cards: number };
   stages: Stage[];
   createdAt: number;
   updatedAt: number;
 }
 
-export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "planning", "development", "testing", "delivery", "learn", "prune"] as const;
+export const JOB_TYPES = ["work-creation", "tracker.move", "worktree", "base", "planning", "development", "testing", "delivery", "learn", "prune"] as const;
 export type JobType = (typeof JOB_TYPES)[number];
 // Agent jobs share the AI pool (one at a time by default); the rest run in the shell pool.
 export const AGENT_JOB_TYPES: readonly string[] = ["work-creation", "planning", "development", "testing", "learn", "prune"];
@@ -94,6 +150,8 @@ export interface Run {
   exitCode: number | null;
   model: string | null;
   sessionId: string | null;
+  // The run whose conversation this one continued, or with `copy` a copy of (docs/WORK_ORDERS.md "Sessions").
+  continues: { runId: string; copy: boolean } | null;
   tmuxSession: string | null;
   dir: string;
   costUsd: number | null;
@@ -120,6 +178,9 @@ export const workCreationSchema = z.strictObject({
       summary: z.string().min(1),
       rationale: z.string(),
       cards: z.array(cardRef).min(1),
+      // The works whose changes this one's cards need to work: another key here, or WO-<n> of an open or in-review
+      // work.
+      depends_on: z.array(z.strictObject({ work: z.string().min(1), reason: z.string().min(1) })).default([]),
     }),
   ),
   ignored: z.array(z.strictObject({ card_id: z.string().min(1), reason: z.string().min(1) })),
@@ -140,6 +201,8 @@ export const workCreationJsonSchema = (): Record<string, unknown> => {
 export function validateWorkCreation(
   output: unknown,
   cardIds: string[],
+  // The WO numbers a work may depend on.
+  workNumbers: number[] = [],
 ): { ok: true; value: WorkCreation } | { ok: false; errors: string[] } {
   const parsed = workCreationSchema.safeParse(output);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.map((i) => `${i.path.join(".") || "output"}: ${i.message}`) };
@@ -165,6 +228,34 @@ export function validateWorkCreation(
       if ((inWorks.get(c.id) ?? 0) > 1 && !c.part) errors.push(`works.${w.key}: card ${c.id} is in more than one work, so it needs a part`);
     }
   }
+
+  // Dependencies: known keys or WO numbers, none on itself, no cycle among the new works.
+  const numbers = new Set(workNumbers);
+  const edges = new Map<string, string[]>();
+  for (const w of v.works) {
+    const to: string[] = [];
+    for (const d of w.depends_on) {
+      const wo = d.work.match(/^WO-(\d+)$/i);
+      if (wo) {
+        if (!numbers.has(Number(wo[1]))) errors.push(`works.${w.key}: depends on ${d.work}, which isn't an open or in-review work`);
+      } else if (d.work === w.key) errors.push(`works.${w.key}: depends on itself`);
+      else if (!keys.has(d.work)) errors.push(`works.${w.key}: depends on "${d.work}", which isn't a work here`);
+      else to.push(d.work);
+    }
+    edges.set(w.key, to);
+  }
+  const state = new Map<string, "visiting" | "done">();
+  const visit = (k: string, path: string[]): void => {
+    if (state.get(k) === "done") return;
+    if (state.get(k) === "visiting") {
+      errors.push(`works: the dependencies go round in a circle: ${[...path.slice(path.indexOf(k)), k].join(" → ")}`);
+      return;
+    }
+    state.set(k, "visiting");
+    for (const n of edges.get(k) ?? []) visit(n, [...path, k]);
+    state.set(k, "done");
+  };
+  for (const k of edges.keys()) visit(k, []);
 
   const elsewhere = new Map<string, string>();
   for (const i of v.ignored) {

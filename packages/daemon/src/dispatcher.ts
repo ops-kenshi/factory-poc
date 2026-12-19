@@ -30,14 +30,17 @@ import {
 } from "@factory/core";
 import { type Db, KnowledgeConflict, type NewJob } from "@factory/db";
 import type { EventLog } from "./event-log.ts";
+import { waitingWhy } from "./deps.ts";
 
 export const CURSOR = "dispatcher";
 export const AGENT_MAX_ATTEMPTS = 2;
 export const SHELL_MAX_ATTEMPTS = 3;
 // After the worktree is ready, each agent stage queues the next.
-const NEXT: Record<string, StageName | "done"> = {
+// `base`: the branch moved onto what the plan's dependencies call for.
+const NEXT: Record<string, StageName | "base" | "done"> = {
   worktree: "planning",
-  planning: "development",
+  planning: "base",
+  base: "development",
   development: "testing",
   testing: "delivery",
   delivery: "done",
@@ -48,6 +51,7 @@ const AGENT_STAGES = new Set<string>(["planning", "development", "testing"]);
 const LABEL: Record<string, string> = {
   "tracker.move": "Moving the cards",
   worktree: "The worktree",
+  base: "Moving the branch",
   planning: "Planning",
   development: "Development",
   testing: "Testing",
@@ -84,11 +88,15 @@ export interface Snapshot {
   // Whether a card has a tag: as last synced, or put on by factory since.
   cardTagged(projectId: string, cardId: string, tag: string): boolean;
   work(id: string): Work | null;
+  // The project's works, newest first.
+  works(projectId: string): Work[];
   workJobs(workId: string): Job[];
   // The active entries of the global scope and a project's.
   knowledge(projectId: string): KnowledgeEntry[];
   // Knowledge changes that wait for you or were turned down.
   decided(projectId: string): KnowledgeChange[];
+  // What a work's runs have cost so far, in USD.
+  spent(workId: string): number;
   pruneScopes(): PruneScope[];
 }
 
@@ -102,24 +110,84 @@ export type Action =
   | { kind: "workStatus"; workId: string; status: WorkStatus; reason?: string | null; event?: NewEvent }
   | { kind: "stage"; workId: string; name: StageName; state: StageState }
   | { kind: "cancelWork"; workId: string }
+  // Ends one job's running Claude run (its tmux session); the run then fails as lost.
+  | { kind: "stopJob"; jobId: string }
+  | { kind: "deleteWork"; workId: string; event: NewEvent }
   // `seen`: entries a work showed again. `reviewed`: entries the pruner looked at.
   | { kind: "knowledge"; actor: KnowledgeActor; drafts: KnowledgeDraft[]; seen: string[]; reviewed: string[] }
   // A snapshot at the newest footprint (before a go: restoring it undoes what the run changes on ClickUp).
   | { kind: "snapshot"; projectId: string; name: string; workId: string };
 
-// `round`: set once a work was planned again (the event's seq), so its stages get new jobs.
-const stageJob = (w: Work, type: string, seq: number, payload: { round?: number; note?: string; why?: string } = {}): Action => ({
+// `round`: set once a work was planned again (the event's seq), so its stages get new jobs. `again`: a blocked step
+// tried again (the event's seq); only that job is new, and it isn't carried on.
+const stageJob = (w: Work, type: string, seq: number, payload: { round?: number; note?: string; why?: string; again?: number } = {}): Action => ({
   kind: "enqueue",
   job: {
     projectId: w.projectId,
     type,
     workId: w.id,
     maxAttempts: AGENT_STAGES.has(type) ? AGENT_MAX_ATTEMPTS : SHELL_MAX_ATTEMPTS,
-    dedupeKey: `${type}:${w.id}:r1${payload.round ? `:${payload.round}` : ""}`,
+    dedupeKey: `${type}:${w.id}:r1${payload.round ? `:${payload.round}` : ""}${payload.again ? `:a${payload.again}` : ""}`,
     payload,
     createdByEvent: seq,
   },
 });
+
+// The reason a work waits on the works it builds on starts with this (docs/WORK_ORDERS.md "Blockers").
+export const BLOCKED = "Blocked: ";
+const isBlocked = (w: Work) => w.status === "waiting" && !!w.waitingReason?.startsWith(BLOCKED);
+// The reason a work waits for you to approve what learn proposed for it starts with this. Deciding them carries it on.
+export const APPROVAL = "Approval: ";
+// The reason a work waits after you stopped its running stage (`s`). Its run's failure is then neither learned from
+// nor retried; `g` retries the stage.
+export const STOPPED = "Stopped: ";
+const isStopped = (w: Work) => w.status === "waiting" && !!w.waitingReason?.startsWith(STOPPED);
+
+// What a new plan is told about the commands its last run was refused.
+export const refusedNote = (commands: string[]) =>
+  [
+    `These commands were refused: ${commands.map((c) => `\`${c}\``).join(", ")}. They need a person's approval, and runs go unattended, so trying them again ends the same.`,
+    "Plan so no step needs them: use only the commands the prompt lists as allowed. A file they would make comes from the Generate section, which factory runs before Development. A check only a person can run goes in the PR for them, not in Testing.",
+  ].join(" ");
+const awaitsApproval = (w: Work) => w.status === "waiting" && !!w.waitingReason?.startsWith(APPROVAL);
+
+// The WO numbers grouping may make a work depend on: the open works and the delivered ones.
+const dependable = (snap: Snapshot, projectId: string) =>
+  snap.works(projectId).filter((w) => w.status !== "cancelled").map((w) => w.number);
+
+// Its dependencies whose works aren't delivered (nor seen merged).
+function undeliveredDeps(snap: Snapshot, w: Work): { on: Work; reason: string }[] {
+  return w.deps.flatMap((d) => {
+    const on = snap.work(d.workId);
+    return on && !d.mergedAt && on.status !== "delivered" ? [{ on, reason: d.reason }] : [];
+  });
+}
+
+// Going: a snapshot to undo it by, its stages, the cards to "ai working", and its worktree.
+const start = (w: Work, seq: number): Action[] => [
+  { kind: "snapshot", projectId: w.projectId, name: `before go WO-${w.number}`, workId: w.id },
+  { kind: "createStages", workId: w.id },
+  { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.started", source: "dispatcher" } },
+  {
+    kind: "enqueue",
+    job: { projectId: w.projectId, type: "tracker.move", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.move:${w.id}:ai working`, payload: { to: "ai working" }, createdByEvent: seq },
+  },
+  stageJob(w, "worktree", seq),
+];
+
+// A blocked work tries again where it stopped: never started, at its worktree, or at moving its branch after
+// Planning. The job looks at the branches again and blocks it again if they still don't allow it.
+function unblock(snap: Snapshot, w: Work, seq: number): Action[] {
+  if (undeliveredDeps(snap, w).length) return [];
+  const steps = snap.workJobs(w.id).filter((j) => j.type === "worktree" || j.type === "base");
+  const last = steps.at(-1);
+  if (!last) return start(w, seq);
+  const round = typeof last.payload.round === "number" ? last.payload.round : undefined;
+  return [
+    { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.unblocked", source: "dispatcher" } },
+    stageJob(w, last.type, seq, { ...(round ? { round } : {}), again: seq }),
+  ];
+}
 
 // What a finished job of a work leads to.
 function afterSuccess(job: Job, w: Work, seq: number): Action[] {
@@ -144,6 +212,52 @@ function learn(e: FactoryEvent, snap: Snapshot, outcome: "delivered" | "stuck"):
   ];
 }
 
+// Recovering from a failed stage on its own (docs/WORK_ORDERS.md "Recovering"): learn from the failure first, so what it
+// finds (a setup step, the test command) is in place for what comes next, then `then`. After a try left that's the retry;
+// after the last one, a new plan, once per work. Learning off: straight to `then`.
+type Then = { retry: string } | { replan: string };
+
+const learnThen = (w: Work, job: Job, seq: number, then: Then, key: string): Action => ({
+  kind: "enqueue",
+  job: { projectId: w.projectId, type: "learn", workId: w.id, maxAttempts: AGENT_MAX_ATTEMPTS, dedupeKey: `learn:${w.id}:${key}`, payload: { outcome: "failed", step: job.type, then }, createdByEvent: seq },
+});
+
+// Planning again, told why: by you (`note`) or by factory after the last try failed (`auto`).
+function replan(snap: Snapshot, w: Work, seq: number, o: { note: string; why?: string; auto?: boolean }): Action[] {
+  const jobs = snap.workJobs(w.id).filter((j) => STAGE_JOBS.has(j.type));
+  const why = o.why ?? jobs.filter((j) => j.state === "failed").at(-1)?.lastError ?? w.waitingReason ?? "";
+  return [
+    ...jobs.filter((j) => j.state !== "succeeded" && j.state !== "cancelled").map((j): Action => ({ kind: "jobState", jobId: j.id, state: "cancelled" })),
+    ...STAGES.map((name): Action => ({ kind: "stage", workId: w.id, name, state: "pending" })),
+    { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.replanned", source: "dispatcher", payload: o.auto ? { auto: true } : {} } },
+    stageJob(w, "planning", seq, { round: seq, note: o.note, why, ...(o.auto ? { auto: true } : {}) }),
+  ];
+}
+
+// Whether factory planned this work again on its own already.
+const replannedOnce = (snap: Snapshot, w: Work) => snap.workJobs(w.id).some((j) => j.type === "planning" && j.payload.auto === true);
+
+// A learn run for a failure ended: carry on with its `then`, unless what it proposed waits for you.
+function afterLearn(snap: Snapshot, learnJob: Job, seq: number): Action[] {
+  const then = learnJob.payload.then as Then | undefined;
+  const w = learnJob.workId ? snap.work(learnJob.workId) : null;
+  if (!then || !w || (w.status !== "active" && !awaitsApproval(w))) return [];
+  const waits = snap.decided(w.projectId).filter((c) => c.state === "proposed" && c.workId === w.id);
+  if (waits.length) {
+    if (awaitsApproval(w)) return [];
+    const what = waits.length === 1 ? `a change learn proposed (${waits[0]!.after.title})` : `${waits.length} changes learn proposed`;
+    return [{ kind: "workStatus", workId: w.id, status: "waiting", reason: `${APPROVAL}${what} waits for you; it carries on once decided`, event: { kind: "work.needs_approval", source: "dispatcher", payload: { changes: waits.map((c) => c.id) } } }];
+  }
+  const resumed: Action[] = awaitsApproval(w) ? [{ kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.resumed", source: "dispatcher" } }] : [];
+  if ("retry" in then) {
+    const job = snap.job(then.retry);
+    if (!job || job.state !== "waiting") return resumed;
+    return [...resumed, { kind: "jobState", jobId: job.id, state: "queued", notBefore: 0 }];
+  }
+  const failed = snap.job(then.replan);
+  return replan(snap, w, seq, { note: "", why: failed?.lastError ?? undefined, auto: true });
+}
+
 const pruneJob = (s: PruneScope, seq: number): Action => ({
   kind: "enqueue",
   job: { projectId: s.projectId, type: "prune", maxAttempts: AGENT_MAX_ATTEMPTS, dedupeKey: `prune:${s.scope}:${seq}`, payload: { scope: s.scope }, createdByEvent: seq },
@@ -166,6 +280,10 @@ function workCreation(e: FactoryEvent, snap: Snapshot, includeTriaged: boolean):
   if (!projectId) return [];
   const settings = snap.settings(projectId);
   if (!settings?.statuses["ready for ai"]) return [];
+  // No folder or list to read from: the cards in the db are a source's that isn't one any more.
+  if (!settings.clickup.folderId && !settings.clickup.listIds.length) return [];
+  // Automatic grouping turned off: only a regroup asked for (includeTriaged) groups.
+  if (!includeTriaged && !settings.triage.autoGroup) return [];
   if (snap.openJobs(projectId, "work-creation").length) return [];
   const cards = snap.candidates(projectId, { includeTriaged }).map((c) => ({ id: c.id, dateUpdated: c.dateUpdated }));
   if (!cards.length) return [];
@@ -181,8 +299,15 @@ function workCreation(e: FactoryEvent, snap: Snapshot, includeTriaged: boolean):
 
 export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action[] {
   switch (e.kind) {
-    case "sync.finished":
+    case "sync.finished": {
+      // Works blocked on branches still in review are looked at again: factory doesn't hear of merges otherwise.
+      const blocked = e.projectId ? snap.works(e.projectId).filter((x) => isBlocked(x) && !undeliveredDeps(snap, x).length) : [];
+      return [...workCreation(e, snap, false), ...blocked.flatMap((x) => unblock(snap, x, e.seq))];
+    }
     case "settings.changed":
+      // A new folder or list: the full sync it starts groups the cards once it has them. Grouping now would use the
+      // old source's cards, still in the db until that sync marks them gone.
+      if (Array.isArray(e.payload.sections) && e.payload.sections.includes("clickup")) return [];
       return workCreation(e, snap, false);
 
     case "work_creation.requested":
@@ -200,7 +325,7 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const p = e.payload as { output?: unknown; cards?: { id: string; dateUpdated: number }[] };
       if (!e.projectId || !p.cards) return [];
       // Checked by the runner already; checked again here, since this is what writes works.
-      const v = validateWorkCreation(p.output, p.cards.map((c) => c.id));
+      const v = validateWorkCreation(p.output, p.cards.map((c) => c.id), dependable(snap, e.projectId));
       if (!v.ok) return [];
       const acts: Action[] = [{ kind: "createWorks", projectId: e.projectId, runId: e.runId, output: v.value, cards: p.cards }];
       // Cards grouping couldn't take for lack of information get the tag and a comment saying what's missing.
@@ -242,33 +367,44 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       return acts;
     }
 
+    // You let a blocked work go on (a note on retry): it stacks the works it builds on (Work.stacks).
+    case "work.unblock_requested": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      return w && isBlocked(w) ? unblock(snap, w, e.seq) : [];
+    }
+
     case "work.go_requested": {
       const w = e.workId ? snap.work(e.workId) : null;
       if (!w || w.status !== "pending") return [];
-      return [
-        { kind: "snapshot", projectId: w.projectId, name: `before go WO-${w.number}`, workId: w.id },
-        { kind: "createStages", workId: w.id },
-        { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.started", source: "dispatcher" } },
-        {
-          kind: "enqueue",
-          job: { projectId: w.projectId, type: "tracker.move", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.move:${w.id}:ai working`, payload: { to: "ai working" }, createdByEvent: e.seq },
-        },
-        stageJob(w, "worktree", e.seq),
-      ];
+      // A work whose dependencies aren't delivered doesn't start: it waits, and starts when they are.
+      const waits = undeliveredDeps(snap, w);
+      if (waits.length) {
+        const why = waitingWhy(w, waits);
+        return [
+          { kind: "workStatus", workId: w.id, status: "waiting", reason: `${BLOCKED}${why}`, event: { kind: "work.blocked", source: "dispatcher", payload: { why } } },
+          {
+            kind: "enqueue",
+            job: { projectId: w.projectId, type: "tracker.blocked", workId: w.id, maxAttempts: SHELL_MAX_ATTEMPTS, dedupeKey: `tracker.blocked:${w.id}:${e.seq}`, payload: { why }, createdByEvent: e.seq },
+          },
+        ];
+      }
+      return start(w, e.seq);
     }
 
     // A stuck work, planned again: every stage from Planning on, in the same worktree, with what's known by now.
     case "work.replan_requested": {
       const w = e.workId ? snap.work(e.workId) : null;
       if (!w || w.status !== "waiting" || !w.worktreePath) return [];
-      const jobs = snap.workJobs(w.id).filter((j) => STAGE_JOBS.has(j.type));
-      const why = jobs.filter((j) => j.state === "failed").at(-1)?.lastError ?? w.waitingReason ?? "";
-      const note = typeof e.payload.note === "string" ? e.payload.note : "";
+      return replan(snap, w, e.seq, { note: typeof e.payload.note === "string" ? e.payload.note : "" });
+    }
+
+    case "work.stop_requested": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      const job = w?.status === "active" ? snap.workJobs(w.id).find((j) => j.state === "leased" && AGENT_STAGES.has(j.type)) : undefined;
+      if (!w || !job) return [];
       return [
-        ...jobs.filter((j) => j.state !== "succeeded" && j.state !== "cancelled").map((j): Action => ({ kind: "jobState", jobId: j.id, state: "cancelled" })),
-        ...STAGES.map((name): Action => ({ kind: "stage", workId: w.id, name, state: "pending" })),
-        { kind: "workStatus", workId: w.id, status: "active", event: { kind: "work.replanned", source: "dispatcher" } },
-        stageJob(w, "planning", e.seq, { round: e.seq, note, why }),
+        { kind: "stopJob", jobId: job.id },
+        { kind: "workStatus", workId: w.id, status: "waiting", reason: `${STOPPED}you stopped ${job.type[0]!.toUpperCase()}${job.type.slice(1)}`, event: { kind: "work.stopped", source: "dispatcher", payload: { jobId: job.id } } },
       ];
     }
 
@@ -278,8 +414,17 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       return [{ kind: "cancelWork", workId: w.id }, { kind: "workStatus", workId: w.id, status: "cancelled", event: { kind: "work.cancelled", source: "dispatcher" } }];
     }
 
-    case "work.delivered":
-      return learn(e, snap, "delivered");
+    case "work.delete_requested": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      if (!w || w.status === "active") return [];
+      return [{ kind: "deleteWork", workId: w.id, event: { kind: "work.deleted", source: "dispatcher", payload: { number: w.number, title: w.title } } }];
+    }
+
+    case "work.delivered": {
+      const w = e.workId ? snap.work(e.workId) : null;
+      const waiting = w ? snap.works(w.projectId).filter((x) => isBlocked(x) && x.deps.some((d) => d.workId === w.id)) : [];
+      return [...learn(e, snap, "delivered"), ...waiting.flatMap((x) => unblock(snap, x, e.seq))];
+    }
     case "work.waiting":
       return learn(e, snap, "stuck");
 
@@ -319,8 +464,14 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "leased") return [];
       const done: Action = { kind: "jobState", jobId: job.id, state: "succeeded", event: { kind: "job.succeeded", source: "dispatcher" } };
+      if (job.type === "learn") return [done, ...afterLearn(snap, job, e.seq)];
       const w = job.workId ? snap.work(job.workId) : null;
       if (!w || w.status !== "active") return [done];
+      // The worktree or base job found the work can't go on yet (its dependencies): it waits, not stuck.
+      if (typeof e.payload.blocked === "string") {
+        const why = e.payload.blocked;
+        return [done, { kind: "workStatus", workId: w.id, status: "waiting", reason: `${BLOCKED}${why}`, event: { kind: "work.blocked", source: "dispatcher", payload: { why } } }];
+      }
       return [done, ...afterSuccess(job, w, e.seq)];
     }
 
@@ -328,7 +479,29 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       const job = e.jobId ? snap.job(e.jobId) : null;
       if (!job || job.state !== "leased") return [];
       const error = typeof e.payload.error === "string" ? e.payload.error : "the run failed";
-      if (job.attempts < job.maxAttempts && e.payload.final !== true) {
+      const w = job.workId && !KNOWLEDGE_JOB_TYPES.includes(job.type) ? snap.work(job.workId) : null;
+      // You stopped it: it waits for you, as it is.
+      if (w && isStopped(w)) {
+        return [
+          { kind: "jobState", jobId: job.id, state: "failed", lastError: "You stopped it", event: { kind: "job.failed", source: "dispatcher", payload: { error: "You stopped it", stopped: true } } },
+          ...(STAGE_JOBS.has(job.type) ? [{ kind: "stage", workId: w.id, name: job.type as StageName, state: "failed" } as Action] : []),
+        ];
+      }
+      // A stage that ran Claude: factory recovers on its own.
+      const recovers = !!w && w.status === "active" && AGENT_STAGES.has(job.type);
+      const learns = recovers && !!snap.settings(w.projectId)?.knowledge.learn;
+      // A refused command would be refused again on a retry: it goes straight to a new plan that does without it, told
+      // which commands. Only when that plan is refused too does the work wait for you to allow one.
+      const refused = Array.isArray(e.payload.refused) ? e.payload.refused.filter((c): c is string => typeof c === "string") : [];
+      const lastError = refused.length ? `${error}\n\n${refusedNote(refused)}` : error;
+      if (job.attempts < job.maxAttempts && e.payload.final !== true && !refused.length) {
+        // Learn first; the retry is queued when it ends.
+        if (learns) {
+          return [
+            { kind: "jobState", jobId: job.id, state: "waiting", lastError: error, event: { kind: "job.retry_scheduled", source: "dispatcher", payload: { after: "learn", attempt: job.attempts + 1 } } },
+            learnThen(w, job, e.seq, { retry: job.id }, `retry:${job.id}:${job.attempts}`),
+          ];
+        }
         const delay = RETRY_DELAYS_MS[Math.min(job.attempts, RETRY_DELAYS_MS.length) - 1]!;
         return [
           {
@@ -342,11 +515,18 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
         ];
       }
       const failed: Action[] = [
-        { kind: "jobState", jobId: job.id, state: "failed", lastError: error, event: { kind: "job.failed", source: "dispatcher", payload: { error } } },
+        { kind: "jobState", jobId: job.id, state: "failed", lastError, event: { kind: "job.failed", source: "dispatcher", payload: { error } } },
       ];
-      const w = job.workId && !KNOWLEDGE_JOB_TYPES.includes(job.type) ? snap.work(job.workId) : null;
+      // A learn run for a failure that failed itself: what it was to lead to goes on without it.
+      if (job.type === "learn") return [...failed, ...afterLearn(snap, job, e.seq)];
       if (w && w.status === "active") {
         if (STAGE_JOBS.has(job.type)) failed.push({ kind: "stage", workId: w.id, name: job.type as StageName, state: "failed" });
+        // Out of tries: a new plan, told why, once per work and while its budget lasts. Then it's yours.
+        const budget = w.budget?.usd ?? null;
+        if (recovers && w.worktreePath && !replannedOnce(snap, w) && (budget === null || snap.spent(w.id) < budget)) {
+          if (learns) return [...failed, learnThen(w, job, e.seq, { replan: job.id }, `replan:${job.id}`)];
+          return [...failed, ...replan(snap, w, e.seq, { note: "", why: lastError, auto: true })];
+        }
         failed.push({
           kind: "workStatus",
           workId: w.id,
@@ -372,10 +552,20 @@ export function rules(e: FactoryEvent, snap: Snapshot, now = Date.now()): Action
       return [{ kind: "jobState", jobId: job.id, state: "queued", notBefore: now }];
     }
 
+    // You approved or turned down a change: works held for it carry on once nothing of theirs waits.
+    case "knowledge.changed": {
+      if (!e.projectId) return [];
+      return snap.works(e.projectId).filter(awaitsApproval).flatMap((w) => {
+        const learnJob = snap.workJobs(w.id).filter((j) => j.type === "learn" && j.payload.then && (j.state === "succeeded" || j.state === "failed")).at(-1);
+        return learnJob ? afterLearn(snap, learnJob, e.seq) : [];
+      });
+    }
+
     case "job.retry_requested": {
       const job = e.jobId ? snap.job(e.jobId) : null;
-      if (!job || job.state !== "failed") return [];
-      const w = job.workId && !KNOWLEDGE_JOB_TYPES.includes(job.type) ? snap.work(job.workId) : null;
+      const w = job?.workId && !KNOWLEDGE_JOB_TYPES.includes(job.type) ? snap.work(job.workId) : null;
+      // A failed job, or one held for an approval you'd rather not wait for.
+      if (!job || !(job.state === "failed" || (job.state === "waiting" && w && awaitsApproval(w)))) return [];
       if (w && w.status === "cancelled") return [];
       return [
         { kind: "jobState", jobId: job.id, state: "queued", notBefore: now, resetAttempts: true },
@@ -400,9 +590,11 @@ export function dbSnapshot(db: Db): Snapshot {
       ((db.cards.raw(projectId, cardId)?.tags ?? []) as { name: string }[]).some((t) => t.name.toLowerCase() === tag.toLowerCase()) ||
       db.footprints.tagged(projectId, cardId, tag),
     work: (id) => db.works.get(id),
+    works: (id) => db.works.list(id),
     workJobs: (id) => db.jobs.ofWork(id),
     knowledge: (projectId) => db.knowledge.list(projectId).filter((e) => !e.archived),
     decided: (projectId) => db.knowledge.decided(projectId),
+    spent: (workId) => db.jobs.ofWork(workId).reduce((sum, j) => sum + db.jobs.runs(j.id).reduce((s, r) => s + (r.costUsd ?? 0), 0), 0),
     pruneScopes: () => {
       const projects = db.projects.list();
       const active = db.works.lastActiveProject() ?? projects[0]?.id;
@@ -442,6 +634,7 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
               return raw ? `${String(raw.name ?? id)} (${id})` : id;
             })
             .join("\n");
+        const byKey = new Map<string, string>();
         for (const w of a.output.works) {
           const work = db.works.create(a.projectId, {
             title: w.title,
@@ -451,7 +644,18 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
             createdByRun: a.runId,
             contextSnapshot: text(w.cards.map((c) => c.id)),
           });
+          byKey.set(w.key, work.id);
           emit({ kind: "work.created", source: "dispatcher", workId: work.id, runId: a.runId, payload: { number: work.number, title: work.title } });
+        }
+        // What they build on: another of these works by its key, or an existing one by its number.
+        const existing = new Map(db.works.list(a.projectId).map((x) => [x.number, x.id]));
+        for (const w of a.output.works) {
+          const deps = w.depends_on.flatMap((d) => {
+            const wo = d.work.match(/^WO-(\d+)$/i);
+            const id = wo ? existing.get(Number(wo[1])) : byKey.get(d.work);
+            return id ? [{ workId: id, reason: d.reason }] : [];
+          });
+          if (deps.length) db.works.setDeps(byKey.get(w.key)!, "grouping", deps);
         }
         for (const i of a.output.ignored) db.cards.setTriage(a.projectId, i.card_id, "ignored", i.reason, dates.get(i.card_id) ?? 0);
         for (const n of a.output.needs_human) {
@@ -499,6 +703,12 @@ function apply(db: Db, log: EventLog, e: FactoryEvent, actions: Action[]): void 
         emit({ kind: "knowledge.changed", source: "dispatcher", workId: e.workId, runId: e.runId, payload: { by: a.actor, changes: a.drafts.length, proposed: a.drafts.filter((d) => d.proposed).length } });
         break;
       }
+      case "deleteWork":
+        db.works.delete(a.workId);
+        emit({ ...a.event, workId: a.workId });
+        break;
+      case "stopJob":
+        break;
       case "cancelWork":
         for (const j of db.jobs.ofWork(a.workId)) {
           if (j.state === "queued" || j.state === "leased" || j.state === "waiting") db.jobs.setState(j.id, "cancelled");

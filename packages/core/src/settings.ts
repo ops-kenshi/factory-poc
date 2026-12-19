@@ -60,6 +60,9 @@ export const settingsSchema = z.strictObject({
       // The tag factory puts on a card grouping couldn't take for lack of information (with a comment saying what's
       // missing), and takes off once the card is in a work. Empty: no tag and no comment.
       needsInfoTag: z.string().default("needs more info"),
+      // Group cards on its own: after each sync and when settings change. Off, only a regroup you ask for groups them,
+      // so restoring a snapshot or moving cards by hand doesn't start grouping on cards that are midway.
+      autoGroup: z.boolean().default(true),
     })
     .prefault({}),
   sync: z
@@ -103,6 +106,9 @@ export const settingsSchema = z.strictObject({
       // version the project needs: "/opt/homebrew/opt/node@22/bin".
       path: z.array(z.string().regex(/^(\/|~\/)[^:\n]*$/, "A folder on PATH starts with / or ~/ and has no colon")).default([]),
       commitTemplate: z.string().default(":sparkles: [{key}] {subject}"),
+      // Run the plan's Generate commands (lockfiles and the like, made with the project's own tools) in the worktree
+      // before Development, outside Claude's sandbox. Off: they're left for a person, and Development blocks until then.
+      generate: z.boolean().default(true),
     })
     .prefault({}),
   // docs/KNOWLEDGE.md. learn: a run after each work, which may add to what's known. prune: one every so often that

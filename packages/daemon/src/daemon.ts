@@ -3,6 +3,7 @@ import { type Launcher, TmuxLauncher } from "@factory/agent";
 import { type ClickUp, connect, readToken } from "@factory/clickup";
 import { codeVersion, DEFAULT_ALIAS, type MachineConfig, statePaths } from "@factory/core";
 import { openDb } from "@factory/db";
+import type { Uploader } from "@factory/gh";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -10,6 +11,7 @@ import { ensureSecret } from "./auth.ts";
 import { controlRules } from "./commands.ts";
 import { createDispatcher } from "./dispatcher.ts";
 import { createEventLog } from "./event-log.ts";
+import { ghRoutes } from "./gh-routes.ts";
 import { knowledgeRoutes } from "./knowledge-routes.ts";
 import { learnHandler } from "./learn.ts";
 import { createProjects } from "./projects.ts";
@@ -18,6 +20,7 @@ import { createRunner } from "./runner.ts";
 import { fireTimers } from "./scheduler.ts";
 import { createApi, listen } from "./server.ts";
 import { setupRoutes } from "./setup.ts";
+import { runKey, stackRoutes } from "./stack.ts";
 import { commentRoutes } from "./comment-routes.ts";
 import { snapshotRoutes } from "./snapshot-routes.ts";
 import { stageHandlers } from "./stages.ts";
@@ -64,6 +67,10 @@ export interface DaemonDeps {
   loop?: boolean;
   // gh's path for Delivery (default: found on PATH; null when it isn't there).
   gh?: string | null;
+  // How a PR's images are uploaded (default: @factory/gh's browser).
+  upload?: Uploader;
+  // The GitHub repo a checkout's origin names (default: read from its remote).
+  repoOf?: (cwd: string) => Promise<string | null>;
   // How a card's image attachment is downloaded (default: fetch; its link is signed, no token is sent).
   download?: typeof fetch;
 }
@@ -100,12 +107,15 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     launcher: deps.launcher ?? defaultLauncher(),
     holder: machineId(p.machineId),
     runsDir: p.runs,
-    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db, deny), prune: pruneHandler(db), ...stageHandlers({ deny, db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh }) },
+    handlers: { "work-creation": workCreationHandler(db), learn: learnHandler(db, deny), prune: pruneHandler(db), ...stageHandlers({ deny, db, clickup, worksDir: p.works, gh: deps.gh === undefined ? Bun.which("gh") : deps.gh, images: { profile: p.browser, uploads: p.uploads, debug: p.uploadDebug }, upload: deps.upload, repoOf: deps.repoOf, stack: { url: `http://127.0.0.1:${config.port}`, key: (runId) => runKey(secret, runId) } }) },
   });
   // New jobs start without waiting for the next tick.
   const dispatcher = createDispatcher(db, log, {
     onApplied: (_e, actions) => {
-      for (const a of actions) if (a.kind === "cancelWork") runner.killWork(a.workId);
+      for (const a of actions) {
+        if (a.kind === "cancelWork") runner.killWork(a.workId);
+        if (a.kind === "stopJob") runner.killJob(a.jobId);
+      }
       if (actions.some((a) => a.kind === "enqueue" || (a.kind === "jobState" && a.state === "queued"))) queueMicrotask(() => runner.tick());
     },
   });
@@ -135,9 +145,11 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
         protect: () => [homedir(), config.home, FACTORY_ROOT, ...db.projects.list().map((x) => x.repoPath)],
       });
       workRoutes(route, { db, log });
+      stackRoutes(route, { db, secret });
       snapshotRoutes(route, { db, log, clickup, projects });
       knowledgeRoutes(route, { db, log });
       commentRoutes(route, { db, clickup, download: deps.download });
+      ghRoutes(route, { dirs: { profile: p.browser, debug: p.uploadDebug } });
     },
   });
   const server = deps.listen === false ? null : listen(config.port, fetch);
@@ -147,6 +159,7 @@ export function startDaemon(config: DaemonConfig, deps: DaemonDeps = {}) {
     const done = stopping;
     stopping = null;
     projects.stopAll();
+    runner.stop();
     dispatcher.stop();
     for (const t of timers) clearInterval(t);
     void server?.stop(true);

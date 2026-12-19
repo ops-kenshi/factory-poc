@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite";
-import { type Artifact, type ArtifactKind, STAGES, type Stage, type StageName, type StageState, type Work, type WorkCard, type WorkStatus } from "@factory/core";
+import { BUDGET_TEXT, budgetOfRow } from "./cards.ts";
+import { type Artifact, type ArtifactKind, STAGES, type Stage, type StageName, type StageState, type Work, type WorkCard, type WorkDep, type WorkStatus } from "@factory/core";
 
 type Row = {
   id: string;
@@ -14,6 +15,8 @@ type Row = {
   worktree_path: string | null;
   pr_url: string | null;
   card_changed: number;
+  note: string | null;
+  stacks: number;
   created_at: number;
   updated_at: number;
 };
@@ -34,6 +37,24 @@ export function worksRepo(sqlite: Database) {
       .query<{ card_id: string; part: string | null }, [string]>("SELECT card_id, part FROM work_cards WHERE work_id = ? ORDER BY rowid")
       .all(workId)
       .map((r) => ({ cardId: r.card_id, part: r.part }));
+  const depsOf = (workId: string): WorkDep[] =>
+    sqlite
+      .query<{ depends_on: string; reason: string; source: WorkDep["source"]; merged_at: number | null }, [string]>(
+        "SELECT depends_on, reason, source, merged_at FROM work_deps WHERE work_id = ? ORDER BY created_at, rowid",
+      )
+      .all(workId)
+      .map((r) => ({ workId: r.depends_on, reason: r.reason, source: r.source, mergedAt: r.merged_at }));
+  // Its cards' budgets added up, as the cards are now (so a card's change shows at once).
+  const budgetOf = (workId: string): Work["budget"] => {
+    const rows = sqlite
+      .query<{ budget_text: string | null; fields_json: string | null }, [string]>(
+        `SELECT ${BUDGET_TEXT} AS budget_text, json_extract(raw_json, '$.custom_fields') AS fields_json
+           FROM work_cards wc JOIN cards c ON c.project_id = wc.project_id AND c.id = wc.card_id WHERE wc.work_id = ?`,
+      )
+      .all(workId);
+    const known = rows.map(budgetOfRow).filter((n): n is number => n !== null);
+    return { usd: known.length ? known.reduce((a, b) => a + b, 0) : null, cards: known.length };
+  };
   const stagesOf = (workId: string): Stage[] =>
     sqlite
       .query<{ name: StageName; position: number; state: StageState; started_at: number | null; finished_at: number | null }, [string, string]>(
@@ -54,7 +75,11 @@ export function worksRepo(sqlite: Database) {
     worktreePath: r.worktree_path,
     prUrl: r.pr_url,
     cardChanged: r.card_changed === 1,
+    note: r.note,
+    stacks: r.stacks === 1,
     cards: cardsOf(r.id),
+    deps: depsOf(r.id),
+    budget: budgetOf(r.id),
     stages: stagesOf(r.id),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
@@ -96,12 +121,50 @@ export function worksRepo(sqlite: Database) {
       return sqlite.query<{ project_id: string }, []>("SELECT project_id FROM works ORDER BY updated_at DESC LIMIT 1").get()?.project_id ?? null;
     },
 
+    // A work and everything made for it: stages, artifacts, its jobs with their runs, and their retry timers. The event
+    // log, footprints and knowledge history keep pointing at its id, so what happened isn't lost.
+    delete(id: string): void {
+      sqlite.transaction(() => {
+        sqlite.query("DELETE FROM timers WHERE key IN (SELECT 'retry:' || id FROM jobs WHERE work_id = ?)").run(id);
+        sqlite.query("DELETE FROM jobs WHERE work_id = ?").run(id);
+        sqlite.query("DELETE FROM works WHERE id = ?").run(id);
+      })();
+    },
+
+    // Replaces what `source` said `id` depends on; the other source's stay. A dependency both said keeps grouping's.
+    setDeps(id: string, source: WorkDep["source"], deps: { workId: string; reason: string }[], now = Date.now()): void {
+      sqlite.transaction(() => {
+        sqlite.query("DELETE FROM work_deps WHERE work_id = ? AND source = ?").run(id, source);
+        const add = sqlite.query("INSERT OR IGNORE INTO work_deps(work_id, depends_on, reason, source, created_at) VALUES (?, ?, ?, ?, ?)");
+        for (const d of deps) if (d.workId !== id) add.run(id, d.workId, d.reason, source, now);
+        sqlite.query("UPDATE works SET updated_at = ? WHERE id = ?").run(now, id);
+      })();
+    },
+
+    // Factory saw `dependsOn`'s branch on the base branch.
+    setDepMerged(id: string, dependsOn: string, now = Date.now()): void {
+      sqlite.query("UPDATE work_deps SET merged_at = ? WHERE work_id = ? AND depends_on = ? AND merged_at IS NULL").run(now, id, dependsOn);
+    },
+
+    // The works that depend on `id`.
+    dependents(id: string): string[] {
+      return sqlite.query<{ work_id: string }, [string]>("SELECT work_id FROM work_deps WHERE depends_on = ?").all(id).map((r) => r.work_id);
+    },
+
     setStatus(id: string, status: WorkStatus, waitingReason: string | null = null, now = Date.now()): void {
       sqlite.query("UPDATE works SET status = ?, waiting_reason = ?, updated_at = ? WHERE id = ?").run(status, waitingReason, now, id);
     },
 
     setCheckout(id: string, branch: string, worktreePath: string, now = Date.now()): void {
       sqlite.query("UPDATE works SET branch = ?, worktree_path = ?, updated_at = ? WHERE id = ?").run(branch, worktreePath, now, id);
+    },
+
+    setNote(id: string, note: string | null, now = Date.now()): void {
+      sqlite.query("UPDATE works SET note = ?, updated_at = ? WHERE id = ?").run(note, now, id);
+    },
+
+    setStacks(id: string, stacks: boolean, now = Date.now()): void {
+      sqlite.query("UPDATE works SET stacks = ?, updated_at = ? WHERE id = ?").run(stacks ? 1 : 0, now, id);
     },
 
     setPr(id: string, url: string, now = Date.now()): void {
